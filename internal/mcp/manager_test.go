@@ -920,7 +920,7 @@ func TestResolvedMCPs_AgentWithGlobalFalse_SkipsWhenNoProjectMCP(t *testing.T) {
 			Inline: &config.ConfigMcpItem{Command: "node"},
 		},
 	}
-	m := NewManager(mcps, home, "")
+	m := NewManager(mcps, home, "", "")
 	resolved := m.resolvedMCPs()
 	if len(resolved) != 0 {
 		t.Errorf("expected 0 resolved entries for agy project scope (empty), got %d", len(resolved))
