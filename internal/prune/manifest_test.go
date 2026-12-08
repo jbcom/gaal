@@ -256,7 +256,8 @@ func TestFingerprintPath(t *testing.T) {
 }
 
 func TestFingerprintBytes(t *testing.T) {
-	if FingerprintBytes([]byte("a")) == FingerprintBytes([]byte("b")) || FingerprintBytes([]byte("a")) != FingerprintBytes([]byte("a")) {
+	first, again, other := FingerprintBytes([]byte("a")), FingerprintBytes([]byte("a")), FingerprintBytes([]byte("b"))
+	if first != again || first == other {
 		t.Error("FingerprintBytes must be a stable content hash")
 	}
 }

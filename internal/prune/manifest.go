@@ -225,7 +225,7 @@ func FingerprintPath(path string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		fmt.Fprintf(h, "link\x00%s", target)
+		_, _ = fmt.Fprintf(h, "link\x00%s", target)
 	case info.IsDir():
 		err := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -233,7 +233,7 @@ func FingerprintPath(path string) (string, error) {
 			}
 			rel, _ := filepath.Rel(path, p)
 			if d.IsDir() {
-				fmt.Fprintf(h, "dir\x00%s\x00", filepath.ToSlash(rel))
+				_, _ = fmt.Fprintf(h, "dir\x00%s\x00", filepath.ToSlash(rel))
 				return nil
 			}
 			data, err := os.ReadFile(p)
@@ -241,7 +241,7 @@ func FingerprintPath(path string) (string, error) {
 				return err
 			}
 			sum := sha256.Sum256(data)
-			fmt.Fprintf(h, "file\x00%s\x00%x\x00", filepath.ToSlash(rel), sum)
+			_, _ = fmt.Fprintf(h, "file\x00%s\x00%x\x00", filepath.ToSlash(rel), sum)
 			return nil
 		})
 		if err != nil {
@@ -253,7 +253,7 @@ func FingerprintPath(path string) (string, error) {
 			return "", err
 		}
 		sum := sha256.Sum256(data)
-		fmt.Fprintf(h, "file\x00%x", sum)
+		_, _ = fmt.Fprintf(h, "file\x00%x", sum)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
