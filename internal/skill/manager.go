@@ -17,6 +17,7 @@ import (
 	"github.com/getgaal/gaal/internal/core/agent"
 	"github.com/getgaal/gaal/internal/core/vcs"
 	"github.com/getgaal/gaal/internal/discover"
+	"github.com/getgaal/gaal/internal/prune"
 	"github.com/getgaal/gaal/internal/urlx"
 )
 
@@ -838,25 +839,44 @@ func cachedSourcePath(cacheDir, source string) (string, error) {
 	return path, nil
 }
 
-// Prune removes skill directories that are present on disk under managed agent
-// skill directories but are no longer declared in any config entry. It is safe
-// to call after Sync: sources are already cached so no network access occurs.
+// Prune removes the skill directories PrunePlan lists and nothing else.
 func (m *Manager) Prune(ctx context.Context) error {
 	slog.DebugContext(ctx, "pruning orphan skills")
+	_, err := m.ApplyPrune(ctx, m.PrunePlan(ctx).Items)
+	return err
+}
 
-	// Build the set of expected skill dir-names per absolute skills directory.
+// PrunePlan lists the skill directories a prune would delete: entries present
+// in a skills directory that a config entry targets but that no entry declares.
+// It deletes nothing and never reaches the network: a source that is not cached
+// cannot be listed, so a directory any such entry targets is skipped (and
+// reported) instead of judged against an incomplete declared set. The dry-run
+// and the real prune share this function, which is what keeps the preview
+// exact.
+func (m *Manager) PrunePlan(ctx context.Context) prune.Plan {
+	slog.DebugContext(ctx, "planning skill prune")
+
+	// expected: the skill dir-names each skills directory must keep.
+	// unresolved: directories an entry targets whose declared set is unknown,
+	// with the sources that make it so.
 	expected := make(map[string]map[string]struct{})
+	unresolved := make(map[string][]string)
 
 	for _, sc := range m.skills {
+		var selected []SkillMeta
+		var reason string
 		sourceDir, err := cachedSourcePath(m.cacheDir, sc.Source)
-		if err != nil || sourceDir == "" {
-			continue // source not yet cached — nothing to prune against it
+		switch {
+		case err != nil || sourceDir == "":
+			reason = fmt.Sprintf("source %s is not cached yet", sc.Source)
+		default:
+			available, derr := discoverSkills(sourceDir)
+			if derr != nil {
+				reason = fmt.Sprintf("source %s cannot be read: %v", sc.Source, derr)
+				break
+			}
+			selected = filterSkills(available, sc.Select)
 		}
-		available, err := discoverSkills(sourceDir)
-		if err != nil {
-			continue
-		}
-		selected := filterSkills(available, sc.Select)
 
 		for _, root := range m.roots(sc) {
 			for _, agent := range m.syncAgents(sc) {
@@ -867,6 +887,10 @@ func (m *Manager) Prune(ctx context.Context) error {
 				if expected[skillsDir] == nil {
 					expected[skillsDir] = make(map[string]struct{})
 				}
+				if reason != "" {
+					unresolved[skillsDir] = appendUnique(unresolved[skillsDir], reason)
+					continue
+				}
 				for _, sk := range selected {
 					expected[skillsDir][filepath.Base(sk.Dir)] = struct{}{}
 				}
@@ -874,38 +898,63 @@ func (m *Manager) Prune(ctx context.Context) error {
 		}
 	}
 
-	// Walk each managed skills directory and remove entries absent from expected.
+	var plan prune.Plan
 	// Real directories AND symlinks are candidates: agents like the user's
 	// shared `~/.agents/skills/` setup install via symlinks under each
 	// agent's skills dir, and a stale symlink is just as orphaned as a
-	// stale dir (#96).
+	// stale dir (#96). Hidden entries belong to the agent, not gaal.
 	for skillsDir, keep := range expected {
+		if reasons := unresolved[skillsDir]; len(reasons) > 0 {
+			plan.Skips = append(plan.Skips, prune.Skip{Kind: prune.KindSkill, Target: skillsDir, Reason: strings.Join(reasons, "; ")})
+			continue
+		}
 		entries, err := os.ReadDir(skillsDir)
 		if err != nil {
 			continue // directory may not exist
 		}
 		for _, entry := range entries {
-			// Hidden entries belong to the agent, not gaal.
-			if strings.HasPrefix(entry.Name(), ".") {
-				continue
-			}
-			if !isSkillEntry(entry) {
+			if strings.HasPrefix(entry.Name(), ".") || !isSkillEntry(entry) {
 				continue
 			}
 			if _, ok := keep[entry.Name()]; ok {
 				continue
 			}
-			target := filepath.Join(skillsDir, entry.Name())
-			if err := os.RemoveAll(target); err != nil {
-				slog.Warn("failed to prune skill", "path", target, "err", err)
-				continue
-			}
-			slog.Info("pruned orphan skill", "path", target)
-			m.pruneSkillSnapshot(target)
+			plan.Items = append(plan.Items, prune.Item{Kind: prune.KindSkill, Target: skillsDir, Name: entry.Name()})
 		}
 	}
+	plan.Sort()
+	return plan
+}
 
-	return nil
+// ApplyPrune deletes the given skill items and returns the ones it removed.
+// Items of other kinds are ignored. A failure on one item is logged and does
+// not stop the rest.
+func (m *Manager) ApplyPrune(ctx context.Context, items []prune.Item) ([]prune.Item, error) {
+	slog.DebugContext(ctx, "applying skill prune", "items", len(items))
+	var deleted []prune.Item
+	for _, it := range items {
+		if it.Kind != prune.KindSkill {
+			continue
+		}
+		target := it.Path()
+		if err := os.RemoveAll(target); err != nil {
+			slog.Warn("failed to prune skill", "path", target, "err", err)
+			continue
+		}
+		slog.Info("pruned orphan skill", "path", target)
+		m.pruneSkillSnapshot(target)
+		deleted = append(deleted, it)
+	}
+	return deleted, nil
+}
+
+func appendUnique(list []string, s string) []string {
+	for _, existing := range list {
+		if existing == s {
+			return list
+		}
+	}
+	return append(list, s)
 }
 
 // isSkillEntry reports whether a ReadDir entry is a candidate for pruning.

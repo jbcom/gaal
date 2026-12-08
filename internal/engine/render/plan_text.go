@@ -35,7 +35,7 @@ const planTargetSoftLimit = 60
 func (pr *planTextRenderer) Render(w io.Writer, r *PlanReport) error {
 	slog.Debug("rendering plan text output")
 
-	if len(r.Repositories) == 0 && len(r.Skills) == 0 && len(r.Content) == 0 && len(r.MCPs) == 0 && len(r.Hooks) == 0 {
+	if len(r.Repositories) == 0 && len(r.Skills) == 0 && len(r.Content) == 0 && len(r.MCPs) == 0 && len(r.Hooks) == 0 && !hasPrune(r) {
 		fmt.Fprintln(w, "nothing to do")
 		return nil
 	}
@@ -45,13 +45,14 @@ func (pr *planTextRenderer) Render(w io.Writer, r *PlanReport) error {
 	pr.writeSkills(w, r.Skills)
 	pr.writeContent(w, r.Content)
 	pr.writeMCPs(w, r.MCPs)
+	pr.writePrune(w, r)
 	pr.writeHooks(w, r.Hooks)
 
 	switch {
 	case r.HasErrors:
 		fmt.Fprintln(w, "plan completed with errors")
 	case r.HasChanges:
-		fmt.Fprintln(w, "changes pending — run `gaal sync` to apply")
+		fmt.Fprintf(w, "changes pending — run `%s` to apply\n", applyCommand(r))
 	default:
 		fmt.Fprintln(w, "everything up to date")
 	}
@@ -228,6 +229,54 @@ func (pr *planTextRenderer) writeMCPs(w io.Writer, entries []PlanMCPEntry) {
 	pr.writeSection(w, "mcps", rows)
 }
 
+// hasPrune reports whether the plan carries any prune entry or skip.
+func hasPrune(r *PlanReport) bool {
+	return len(r.Prune) > 0 || len(r.PruneSkipped) > 0
+}
+
+// applyCommand is the command that carries the plan out: a plan that lists
+// prune deletions is only applied by `gaal sync --prune`.
+func applyCommand(r *PlanReport) string {
+	if len(r.Prune) > 0 {
+		return "gaal sync --prune"
+	}
+	return "gaal sync"
+}
+
+// pruneDetail renders where a prune entry lives.
+func pruneDetail(e PlanPruneEntry) string {
+	return "(" + e.Kind + ") → " + displayTarget(e.Target, planTargetSoftLimit)
+}
+
+func (pr *planTextRenderer) writePrune(w io.Writer, r *PlanReport) {
+	if len(r.Prune) > 0 {
+		rows := make([]planRow, 0, len(r.Prune))
+		for _, e := range r.Prune {
+			rows = append(rows, planRow{
+				marker: planMarker(e.Action),
+				verb:   planVerb(e.Action, e.Kind),
+				name:   e.Name,
+				detail: pruneDetail(e),
+				action: e.Action,
+			})
+		}
+		pr.writeSection(w, "prune", rows)
+	}
+	if len(r.PruneSkipped) > 0 {
+		rows := make([]planRow, 0, len(r.PruneSkipped))
+		for _, e := range r.PruneSkipped {
+			rows = append(rows, planRow{
+				marker: planMarker(PlanSkip),
+				verb:   "skipped",
+				name:   displayTarget(e.Target, planTargetSoftLimit),
+				detail: "(" + e.Reason + ")",
+				action: PlanSkip,
+			})
+		}
+		pr.writeSection(w, "prune skipped", rows)
+	}
+}
+
 func (pr *planTextRenderer) writeContent(w io.Writer, entries []PlanContentEntry) {
 	if len(entries) == 0 {
 		return
@@ -311,7 +360,7 @@ func actionRank(a PlanAction) int {
 	switch a {
 	case PlanError:
 		return 0
-	case PlanClone, PlanCreate, PlanUpdate, PlanRun:
+	case PlanClone, PlanCreate, PlanUpdate, PlanRun, PlanDelete:
 		return 1
 	case PlanNoOp:
 		return 2
@@ -335,7 +384,7 @@ func planMarker(a PlanAction) string {
 		return "✗"
 	case PlanRun:
 		return ">"
-	case PlanSkip:
+	case PlanSkip, PlanDelete:
 		return "-"
 	default:
 		return "·"

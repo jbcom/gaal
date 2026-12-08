@@ -15,6 +15,7 @@ import (
 	"github.com/getgaal/gaal/internal/engine/ops"
 	"github.com/getgaal/gaal/internal/engine/render"
 	"github.com/getgaal/gaal/internal/mcp"
+	"github.com/getgaal/gaal/internal/prune"
 	"github.com/getgaal/gaal/internal/repo"
 	"github.com/getgaal/gaal/internal/skill"
 )
@@ -35,6 +36,8 @@ type (
 	AuditSkillEntry = render.AuditSkillEntry
 	AuditMCPEntry   = render.AuditMCPEntry
 	PlanReport      = render.PlanReport
+	PlanPruneEntry  = render.PlanPruneEntry
+	PlanPruneSkip   = render.PlanPruneSkip
 )
 
 // Re-exported constants from the render sub-package.
@@ -225,16 +228,32 @@ func (e *Engine) serviceIteration(ctx context.Context) {
 // in the configuration. It is intended to be called after RunOnce (sources are
 // already cached so no network access occurs). Repositories are never pruned
 // automatically — deletion of source trees requires explicit user action.
-func (e *Engine) Prune(ctx context.Context) error {
+//
+// Prune deletes exactly the items PrunePlan lists and returns the ones it
+// removed, so `sync --dry-run --prune` and a real prune cannot disagree.
+func (e *Engine) Prune(ctx context.Context) ([]prune.Item, error) {
 	slog.DebugContext(ctx, "pruning orphan resources")
+	plan := e.PrunePlan(ctx)
 	var errs []error
-	if err := e.skills.Prune(ctx); err != nil {
+	var deleted []prune.Item
+	skills, err := e.skills.ApplyPrune(ctx, plan.Items)
+	if err != nil {
 		errs = append(errs, fmt.Errorf("skills prune: %w", err))
 	}
-	if err := e.mcps.Prune(ctx); err != nil {
+	deleted = append(deleted, skills...)
+	mcps, err := e.mcps.ApplyPrune(ctx, plan.Items)
+	if err != nil {
 		errs = append(errs, fmt.Errorf("mcps prune: %w", err))
 	}
-	return errors.Join(errs...)
+	deleted = append(deleted, mcps...)
+	return deleted, errors.Join(errs...)
+}
+
+// PrunePlan lists what Prune would delete, and the targets it would leave
+// alone, without touching the disk.
+func (e *Engine) PrunePlan(ctx context.Context) prune.Plan {
+	slog.DebugContext(ctx, "planning prune")
+	return e.skills.PrunePlan(ctx).Merge(e.mcps.PrunePlan(ctx))
 }
 
 // Collect gathers the current status of all resources without side effects.
@@ -244,11 +263,15 @@ func (e *Engine) Collect(ctx context.Context) (*render.StatusReport, error) {
 
 // DryRun computes what sync would do and renders the plan to os.Stdout.
 // It returns the plan so the caller can inspect HasChanges / HasErrors for
-// exit code logic.
-func (e *Engine) DryRun(ctx context.Context, format OutputFormat) (*render.PlanReport, error) {
+// exit code logic. With withPrune it also lists what `sync --prune` would
+// delete, using the same planner the real prune applies.
+func (e *Engine) DryRun(ctx context.Context, format OutputFormat, withPrune bool) (*render.PlanReport, error) {
 	plan, err := e.Plan(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if withPrune {
+		addPrunePlan(plan, e.PrunePlan(ctx))
 	}
 	renderer, err := render.NewPlanRenderer(format)
 	if err != nil {
@@ -258,6 +281,21 @@ func (e *Engine) DryRun(ctx context.Context, format OutputFormat) (*render.PlanR
 		return nil, err
 	}
 	return plan, nil
+}
+
+// addPrunePlan copies a prune plan into the report. Any deletion counts as a
+// change, so a dry-run that would prune exits 1 like one that would install.
+func addPrunePlan(report *render.PlanReport, p prune.Plan) {
+	slog.Debug("adding prune plan to report", "items", len(p.Items), "skips", len(p.Skips))
+	for _, it := range p.Items {
+		report.Prune = append(report.Prune, render.PlanPruneEntry{Kind: string(it.Kind), Target: it.Target, Name: it.Name, Action: render.PlanDelete})
+	}
+	for _, sk := range p.Skips {
+		report.PruneSkipped = append(report.PruneSkipped, render.PlanPruneSkip{Kind: string(sk.Kind), Target: sk.Target, Reason: sk.Reason})
+	}
+	if len(report.Prune) > 0 {
+		report.HasChanges = true
+	}
 }
 
 // Plan computes the sync plan without rendering it. It is the same planner

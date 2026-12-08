@@ -34,12 +34,13 @@ type planSummaryRow struct {
 func (r *summaryPlanRenderer) Render(w io.Writer, report *PlanReport) error {
 	slog.Debug("rendering summary plan output")
 
-	if len(report.Repositories) == 0 && len(report.Skills) == 0 && len(report.MCPs) == 0 && len(report.Hooks) == 0 {
+	if len(report.Repositories) == 0 && len(report.Skills) == 0 && len(report.MCPs) == 0 && len(report.Hooks) == 0 && !hasPrune(report) {
 		fmt.Fprintln(w, "nothing to do")
 		return nil
 	}
 
 	rows, noopCount := buildSummaryPlanRows(report)
+	rows = append(rows, pruneSummaryRows(report)...)
 	rows = append(rows, hookSummaryRows(report.Hooks)...)
 
 	fmt.Fprintln(w, "Plan:")
@@ -69,7 +70,7 @@ func (r *summaryPlanRenderer) Render(w io.Writer, report *PlanReport) error {
 	case report.HasErrors:
 		fmt.Fprintln(w, "Plan completed with errors.")
 	case report.HasChanges:
-		fmt.Fprintln(w, "Run gaal sync to apply.")
+		fmt.Fprintf(w, "Run %s to apply.\n", applyCommand(report))
 	default:
 		fmt.Fprintln(w, "Everything up to date.")
 	}
@@ -231,6 +232,29 @@ func pluralise(n int, one, many string) string {
 		return fmt.Sprintf("%d %s", n, one)
 	}
 	return fmt.Sprintf("%d %s", n, many)
+}
+
+// pruneSummaryRows lists every entry `sync --prune` would delete, one row each
+// (a deletion is never summarised away), then the targets it would leave alone.
+func pruneSummaryRows(report *PlanReport) []planSummaryRow {
+	var rows []planSummaryRow
+	for _, e := range report.Prune {
+		rows = append(rows, planSummaryRow{
+			marker: planMarker(e.Action),
+			verb:   planVerb(e.Action, e.Kind),
+			name:   e.Name + " (" + e.Kind + ") → " + displayTarget(e.Target, planTargetSoftLimit),
+			action: e.Action,
+		})
+	}
+	for _, e := range report.PruneSkipped {
+		rows = append(rows, planSummaryRow{
+			marker: planMarker(PlanSkip),
+			verb:   "skipped",
+			name:   displayTarget(e.Target, planTargetSoftLimit) + " (" + e.Reason + ")",
+			action: PlanSkip,
+		})
+	}
+	return rows
 }
 
 // hookSummaryRows compresses planned hooks into one row per phase per action.
