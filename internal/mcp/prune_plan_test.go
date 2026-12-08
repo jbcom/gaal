@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/getgaal/gaal/internal/config"
@@ -122,5 +123,36 @@ func TestPrunePlan_MissingTargetHasNothingToPrune(t *testing.T) {
 	plan := NewManager(cfg, "", "", "").PrunePlan(context.Background())
 	if len(plan.Items) != 0 || len(plan.Skips) != 0 {
 		t.Errorf("a missing file is simply empty, got %+v", plan)
+	}
+}
+
+// TestApplyPrune_ReportsAFailedWrite: an entry that could not be removed from
+// its file is an error, not a log line.
+func TestApplyPrune_ReportsAFailedWrite(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, ".mcp.json")
+	writeServers(t, target, "kept", "orphan")
+	cfg := []config.ConfigMcp{{Name: "kept", Target: target, Inline: &config.ConfigMcpItem{Command: "node"}}}
+	m := NewManager(cfg, "", "", "")
+	plan := m.PrunePlan(context.Background())
+	if len(plan.Items) != 1 {
+		t.Fatalf("setup: want one candidate, got %v", plan.Items)
+	}
+	if err := os.Chmod(target, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(target, 0o644) })
+	if f, err := os.OpenFile(target, os.O_WRONLY, 0); err == nil {
+		_ = f.Close()
+		t.Skip("file permissions are not enforced here (running as root?)")
+	}
+
+	deleted, err := m.ApplyPrune(context.Background(), plan.Items)
+
+	if err == nil || !strings.Contains(err.Error(), target) {
+		t.Fatalf("want an error naming %s, got %v", target, err)
+	}
+	if len(deleted) != 0 {
+		t.Errorf("nothing was removed, got %v", deleted)
 	}
 }

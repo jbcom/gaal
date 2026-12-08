@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -150,8 +151,9 @@ func TestPrune_DeletesNothingBeyondItsPlan(t *testing.T) {
 // TestPrunePlan_SkipsADirectoryWhenASourceIsNotCached covers the cold-cache
 // case: dry-run runs before sync has fetched remote sources, so a directory
 // that one cached and one uncached entry share cannot be judged. Reading the
-// uncached entry as "declares nothing" would list its skills as orphans in
-// the dry-run and in a prune that runs against a cold cache.
+// uncached entry as "declares nothing" would list its skills as orphans in the
+// dry-run, which a real sync (it fetches first) would then not delete. The
+// directory is reported as skipped instead.
 func TestPrunePlan_SkipsADirectoryWhenASourceIsNotCached(t *testing.T) {
 	u := newUmbrella(t, "kept")
 	dir := u.skillsDir("repo-a")
@@ -190,5 +192,34 @@ func TestPrunePlan_KeepsHiddenEntriesAndFiles(t *testing.T) {
 	plan := u.manager([]config.ConfigSkill{entry}).PrunePlan(context.Background())
 	if len(plan.Items) != 0 {
 		t.Errorf("hidden entries and plain files are never candidates, got %v", names(plan.Items))
+	}
+}
+
+// TestApplyPrune_ReportsAFailedDeletion: a prune that could not delete what it
+// planned must say so, not log a warning and exit 0.
+func TestApplyPrune_ReportsAFailedDeletion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permissions do not block deletes the same way on Windows")
+	}
+	u := newUmbrella(t, "kept")
+	dir := u.skillsDir("repo-a")
+	plant(t, dir, "kept")
+	plant(t, dir, "stuck")
+	plant(t, dir, "removable")
+	if err := os.Chmod(filepath.Join(dir, "stuck"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "stuck"), 0o755) })
+	entry := u.projectEntry("kept")
+	entry.Roots = []string{"repo-a"}
+	m := u.manager([]config.ConfigSkill{entry})
+
+	deleted, err := m.ApplyPrune(context.Background(), m.PrunePlan(context.Background()).Items)
+
+	if err == nil || !strings.Contains(err.Error(), "stuck") {
+		t.Fatalf("want an error naming the entry that could not be removed, got %v", err)
+	}
+	if got := names(deleted); len(got) != 1 || filepath.Base(got[0]) != "removable" {
+		t.Errorf("only the removable entry was deleted, got %v", got)
 	}
 }

@@ -851,8 +851,11 @@ func (m *Manager) Prune(ctx context.Context) error {
 // It deletes nothing and never reaches the network: a source that is not cached
 // cannot be listed, so a directory any such entry targets is skipped (and
 // reported) instead of judged against an incomplete declared set. The dry-run
-// and the real prune share this function, which is what keeps the preview
-// exact.
+// and the real prune share this function, so they agree whenever the source
+// caches are the same when each runs. A real sync refreshes the caches before
+// it prunes and a dry-run cannot, so a remote source that sync clones or
+// updates can change the answer; that is the one divergence, and the dry-run
+// reports the uncached case as a skip rather than guessing.
 func (m *Manager) PrunePlan(ctx context.Context) prune.Plan {
 	slog.DebugContext(ctx, "planning skill prune")
 
@@ -868,7 +871,7 @@ func (m *Manager) PrunePlan(ctx context.Context) prune.Plan {
 		sourceDir, err := cachedSourcePath(m.cacheDir, sc.Source)
 		switch {
 		case err != nil || sourceDir == "":
-			reason = fmt.Sprintf("source %s is not cached yet", sc.Source)
+			reason = fmt.Sprintf("source %s is not cached yet; a real sync fetches it first and then prunes this directory", sc.Source)
 		default:
 			available, derr := discoverSkills(sourceDir)
 			if derr != nil {
@@ -927,11 +930,13 @@ func (m *Manager) PrunePlan(ctx context.Context) prune.Plan {
 }
 
 // ApplyPrune deletes the given skill items and returns the ones it removed.
-// Items of other kinds are ignored. A failure on one item is logged and does
-// not stop the rest.
+// Items of other kinds are ignored. A failure on one item does not stop the
+// rest; the failures are joined into the returned error so a prune that could
+// not delete what it planned does not report success.
 func (m *Manager) ApplyPrune(ctx context.Context, items []prune.Item) ([]prune.Item, error) {
 	slog.DebugContext(ctx, "applying skill prune", "items", len(items))
 	var deleted []prune.Item
+	var errs []error
 	for _, it := range items {
 		if it.Kind != prune.KindSkill {
 			continue
@@ -939,16 +944,18 @@ func (m *Manager) ApplyPrune(ctx context.Context, items []prune.Item) ([]prune.I
 		target := it.Path()
 		if err := os.RemoveAll(target); err != nil {
 			slog.Warn("failed to prune skill", "path", target, "err", err)
+			errs = append(errs, fmt.Errorf("pruning skill %s: %w", target, err))
 			continue
 		}
 		slog.Info("pruned orphan skill", "path", target)
 		m.pruneSkillSnapshot(target)
 		deleted = append(deleted, it)
 	}
-	return deleted, nil
+	return deleted, errors.Join(errs...)
 }
 
 func appendUnique(list []string, s string) []string {
+	slog.Debug("recording prune skip reason", "reason", s, "have", len(list))
 	for _, existing := range list {
 		if existing == s {
 			return list

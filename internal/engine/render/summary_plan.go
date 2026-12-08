@@ -237,6 +237,7 @@ func pluralise(n int, one, many string) string {
 // pruneSummaryRows lists every entry `sync --prune` would delete, one row each
 // (a deletion is never summarised away), then the targets it would leave alone.
 func pruneSummaryRows(report *PlanReport) []planSummaryRow {
+	slog.Debug("building prune summary rows", "entries", len(report.Prune), "skipped", len(report.PruneSkipped))
 	var rows []planSummaryRow
 	for _, e := range report.Prune {
 		rows = append(rows, planSummaryRow{

@@ -231,12 +231,14 @@ func (pr *planTextRenderer) writeMCPs(w io.Writer, entries []PlanMCPEntry) {
 
 // hasPrune reports whether the plan carries any prune entry or skip.
 func hasPrune(r *PlanReport) bool {
+	slog.Debug("checking plan for prune data", "entries", len(r.Prune), "skipped", len(r.PruneSkipped))
 	return len(r.Prune) > 0 || len(r.PruneSkipped) > 0
 }
 
 // applyCommand is the command that carries the plan out: a plan that lists
 // prune deletions is only applied by `gaal sync --prune`.
 func applyCommand(r *PlanReport) string {
+	slog.Debug("choosing apply command", "prune", len(r.Prune))
 	if len(r.Prune) > 0 {
 		return "gaal sync --prune"
 	}
@@ -245,6 +247,7 @@ func applyCommand(r *PlanReport) string {
 
 // pruneDetail renders where a prune entry lives.
 func pruneDetail(e PlanPruneEntry) string {
+	slog.Debug("rendering prune detail", "kind", e.Kind, "name", e.Name)
 	return "(" + e.Kind + ") → " + displayTarget(e.Target, planTargetSoftLimit)
 }
 

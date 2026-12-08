@@ -397,7 +397,9 @@ func (m *Manager) PrunePlan(ctx context.Context) prune.Plan {
 
 // ApplyPrune removes the given MCP entries from their target files and returns
 // the ones it removed. Items of other kinds are ignored. A failure on one
-// target is logged and does not stop the rest.
+// target does not stop the rest; the failures are joined into the returned
+// error so a prune that could not write what it planned does not report
+// success.
 func (m *Manager) ApplyPrune(ctx context.Context, items []prune.Item) ([]prune.Item, error) {
 	slog.DebugContext(ctx, "applying mcp prune", "items", len(items))
 
@@ -414,11 +416,13 @@ func (m *Manager) ApplyPrune(ctx context.Context, items []prune.Item) ([]prune.I
 	}
 
 	var deleted []prune.Item
+	var errs []error
 	for _, target := range order {
 		codec := codecFor(target)
 		servers, err := codec.ReadServers(target)
 		if err != nil {
 			slog.Warn("mcp prune: cannot read target", "target", target, "err", err)
+			errs = append(errs, fmt.Errorf("pruning mcp entries in %s: %w", target, err))
 			continue
 		}
 		var removed []prune.Item
@@ -435,13 +439,14 @@ func (m *Manager) ApplyPrune(ctx context.Context, items []prune.Item) ([]prune.I
 		}
 		if err := codec.WriteServers(target, servers); err != nil {
 			slog.Warn("mcp prune: write error", "target", target, "err", err)
+			errs = append(errs, fmt.Errorf("pruning mcp entries in %s: %w", target, err))
 			continue
 		}
 		// Refresh snapshot so next status check reflects the pruned state.
 		m.writeMCPSnapshot(target)
 		deleted = append(deleted, removed...)
 	}
-	return deleted, nil
+	return deleted, errors.Join(errs...)
 }
 
 // Status returns the presence state of every MCP entry.

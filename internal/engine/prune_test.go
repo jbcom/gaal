@@ -142,7 +142,13 @@ func TestDryRunPrune_ListsExactlyWhatPruneDeletes(t *testing.T) {
 		t.Errorf("the JSON plan must carry the prune section: err=%v got %d entries want %d", jerr, len(decoded.Prune), len(plan.Prune))
 	}
 
-	deleted, err := u.engine().Prune(context.Background())
+	// The real command is RunOnce then Prune; sync reinstalls what is declared
+	// and must not change what prune finds.
+	eng := u.engine()
+	if err := eng.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	deleted, err := eng.Prune(context.Background())
 	if err != nil {
 		t.Fatalf("Prune: %v", err)
 	}

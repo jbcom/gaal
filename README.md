@@ -267,8 +267,10 @@ The dry-run lists, under `prune`, every skill directory and MCP entry a real
 `--prune` would delete, using the same planner the real prune applies, and
 exits 1 when there is anything to delete. A skills directory that one of the
 config's skill sources could not be listed for (a remote source not cloned yet)
-is reported under `prune skipped` and left alone, in the dry-run and in a real
-prune alike.
+is reported under `prune skipped`: the dry-run cannot fetch it, a real sync does
+before it prunes. The preview reads the source caches as they are now; if sync
+updates a remote source and that changes what it declares, the real prune can
+differ for that source.
 
 ### Force-install into all agents
 

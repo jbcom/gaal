@@ -3,6 +3,7 @@ package render
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 
 	"github.com/pterm/pterm"
@@ -227,6 +228,7 @@ func (pr *planTableRenderer) hookTable(w io.Writer, tr *tableRenderer, entries [
 // pruneTable lists the entries `sync --prune` would delete and the targets it
 // would leave alone.
 func (pr *planTableRenderer) pruneTable(w io.Writer, tr *tableRenderer, r *PlanReport, termW int) error {
+	slog.Debug("rendering prune tables", "entries", len(r.Prune), "skipped", len(r.PruneSkipped))
 	vw := varColWidth(termW, 4, 2, 22)
 	if vw < 16 {
 		vw = 16
