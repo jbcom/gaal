@@ -3,6 +3,7 @@ package render
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 
 	"github.com/pterm/pterm"
@@ -15,6 +16,7 @@ var actionLabel = map[PlanAction]string{
 	PlanUpdate: "update",
 	PlanCreate: "create",
 	PlanError:  "error",
+	PlanDelete: "delete",
 	PlanRun:    "run",
 	PlanSkip:   "skip",
 }
@@ -38,6 +40,8 @@ func actionCell(action PlanAction, errMsg string) string {
 			msg = errMsg
 		}
 		return pterm.FgRed.Sprint("! " + msg)
+	case PlanDelete:
+		return pterm.FgRed.Sprint("- " + label)
 	case PlanRun:
 		return pterm.FgCyan.Sprint("> " + label)
 	case PlanSkip:
@@ -68,6 +72,9 @@ func (pr *planTableRenderer) Render(w io.Writer, r *PlanReport) error {
 	if err := pr.mcpTable(w, tr, r.MCPs, termW); err != nil {
 		return err
 	}
+	if err := pr.pruneTable(w, tr, r, termW); err != nil {
+		return err
+	}
 	if err := pr.hookTable(w, tr, r.Hooks, termW); err != nil {
 		return err
 	}
@@ -76,7 +83,7 @@ func (pr *planTableRenderer) Render(w io.Writer, r *PlanReport) error {
 	if r.HasErrors {
 		fmt.Fprintln(w, pterm.FgRed.Sprint("Plan completed with errors."))
 	} else if r.HasChanges {
-		fmt.Fprintln(w, pterm.FgYellow.Sprint("Sync would make changes. Run 'gaal sync' to apply."))
+		fmt.Fprintln(w, pterm.FgYellow.Sprintf("Sync would make changes. Run '%s' to apply.", applyCommand(r)))
 	} else {
 		fmt.Fprintln(w, pterm.FgGreen.Sprint("Everything is up to date. Nothing to sync."))
 	}
@@ -216,4 +223,33 @@ func (pr *planTableRenderer) hookTable(w io.Writer, tr *tableRenderer, entries [
 		})
 	}
 	return tr.ptermTable(w, data)
+}
+
+// pruneTable lists the entries `sync --prune` would delete and the targets it
+// would leave alone.
+func (pr *planTableRenderer) pruneTable(w io.Writer, tr *tableRenderer, r *PlanReport, termW int) error {
+	slog.Debug("rendering prune tables", "entries", len(r.Prune), "skipped", len(r.PruneSkipped))
+	vw := varColWidth(termW, 4, 2, 22)
+	if vw < 16 {
+		vw = 16
+	}
+	if len(r.Prune) > 0 {
+		tr.section(w, "Prune", len(r.Prune))
+		data := pterm.TableData{{"KIND", "NAME", "ACTION", "TARGET"}}
+		for _, e := range r.Prune {
+			data = append(data, []string{e.Kind, trunc(e.Name, vw), actionCell(e.Action, ""), trunc(e.Target, vw*2)})
+		}
+		if err := tr.ptermTable(w, data); err != nil {
+			return err
+		}
+	}
+	if len(r.PruneSkipped) > 0 {
+		tr.section(w, "Prune skipped", len(r.PruneSkipped))
+		data := pterm.TableData{{"KIND", "TARGET", "REASON"}}
+		for _, e := range r.PruneSkipped {
+			data = append(data, []string{e.Kind, trunc(e.Target, vw), trunc(e.Reason, vw*2)})
+		}
+		return tr.ptermTable(w, data)
+	}
+	return nil
 }

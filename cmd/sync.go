@@ -42,7 +42,7 @@ Use --dry-run to preview what sync would do without writing anything.`,
 func init() {
 	syncCmd.Flags().BoolVarP(&service, "service", "s", false, "run as a continuous service (daemon mode)")
 	syncCmd.Flags().DurationVarP(&interval, "interval", "i", 5*time.Minute, "polling interval in service mode")
-	syncCmd.Flags().BoolVar(&dryRun, "dry-run", false, "preview what sync would do without writing anything")
+	syncCmd.Flags().BoolVar(&dryRun, "dry-run", false, "preview what sync would do without writing anything (with --prune, also list what prune would delete)")
 	syncCmd.Flags().BoolVar(&prune, "prune", false, "remove skills and MCP entries no longer declared in config")
 	syncCmd.Flags().BoolVar(&forceSyncAll, "force", false, "install skills into all registered agents even when agent dirs don't exist yet (applies to agents: [\"*\"] wildcard)")
 	rootCmd.AddCommand(syncCmd)
@@ -70,7 +70,7 @@ func runSync(_ *cobra.Command, _ []string) error {
 	if dryRun {
 		slog.Info("dry-run mode", "config", cfgFile)
 		format := engine.OutputFormat(effectiveOutputFormat())
-		plan, err := eng.DryRun(ctx, format)
+		plan, err := eng.DryRun(ctx, format, prune)
 		if err != nil {
 			telemetry.TrackError("sync", err)
 			return &ExitCodeError{Code: 2, Cause: err}
@@ -120,7 +120,7 @@ func runSync(_ *cobra.Command, _ []string) error {
 	}
 	if prune {
 		slog.Debug("pruning orphan resources")
-		if err := eng.Prune(ctx); err != nil {
+		if _, err := eng.Prune(ctx); err != nil {
 			telemetry.TrackError("sync-prune", err)
 			return err
 		}

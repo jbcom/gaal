@@ -295,7 +295,7 @@ func TestDryRun_EmptyConfig(t *testing.T) {
 	var plan *PlanReport
 	var dryRunErr error
 	captureStdout(t, func() {
-		plan, dryRunErr = e.DryRun(context.Background(), FormatTable)
+		plan, dryRunErr = e.DryRun(context.Background(), FormatTable, false)
 	})
 	if dryRunErr != nil {
 		t.Fatalf("DryRun on empty config should succeed, got: %v", dryRunErr)
@@ -314,7 +314,7 @@ func TestDryRun_EmptyConfig_JSON(t *testing.T) {
 	var plan *PlanReport
 	var dryRunErr error
 	out := captureStdout(t, func() {
-		plan, dryRunErr = e.DryRun(context.Background(), FormatJSON)
+		plan, dryRunErr = e.DryRun(context.Background(), FormatJSON, false)
 	})
 	if dryRunErr != nil {
 		t.Fatalf("DryRun JSON on empty config should succeed, got: %v", dryRunErr)
@@ -339,7 +339,7 @@ func TestDryRun_WithRepo_NotCloned(t *testing.T) {
 	var plan *PlanReport
 	var dryRunErr error
 	captureStdout(t, func() {
-		plan, dryRunErr = e.DryRun(context.Background(), FormatTable)
+		plan, dryRunErr = e.DryRun(context.Background(), FormatTable, false)
 	})
 	if dryRunErr != nil {
 		t.Fatalf("DryRun: %v", dryRunErr)
@@ -361,7 +361,7 @@ func TestDryRun_WithRepo_AlreadyCloned(t *testing.T) {
 	var plan *PlanReport
 	var dryRunErr error
 	captureStdout(t, func() {
-		plan, dryRunErr = e.DryRun(context.Background(), FormatTable)
+		plan, dryRunErr = e.DryRun(context.Background(), FormatTable, false)
 	})
 	if dryRunErr != nil {
 		t.Fatalf("DryRun: %v", dryRunErr)
@@ -381,7 +381,7 @@ func TestDryRun_WithRepoError(t *testing.T) {
 	var plan *PlanReport
 	var dryRunErr error
 	captureStdout(t, func() {
-		plan, dryRunErr = e.DryRun(context.Background(), FormatTable)
+		plan, dryRunErr = e.DryRun(context.Background(), FormatTable, false)
 	})
 	if dryRunErr != nil {
 		t.Fatalf("DryRun should not error, the plan should contain errors: %v", dryRunErr)
@@ -407,7 +407,7 @@ func TestDryRun_WithMCP_Absent(t *testing.T) {
 	var plan *PlanReport
 	var dryRunErr error
 	captureStdout(t, func() {
-		plan, dryRunErr = e.DryRun(context.Background(), FormatTable)
+		plan, dryRunErr = e.DryRun(context.Background(), FormatTable, false)
 	})
 	if dryRunErr != nil {
 		t.Fatalf("DryRun: %v", dryRunErr)

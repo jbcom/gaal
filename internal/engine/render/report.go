@@ -111,6 +111,9 @@ const (
 	PlanUpdate PlanAction = "update"
 	PlanCreate PlanAction = "create"
 	PlanError  PlanAction = "error"
+	// PlanDelete marks an installed skill or MCP entry that `sync --prune`
+	// would remove.
+	PlanDelete PlanAction = "delete"
 	// PlanRun marks a hook whose command would be invoked.
 	PlanRun PlanAction = "run"
 	// PlanSkip marks a hook excluded from this run (e.g. by an OS filter).
@@ -182,6 +185,24 @@ type PlanMCPEntry struct {
 	Error  string     `json:"error,omitempty"`
 }
 
+// PlanPruneEntry describes one entry `sync --prune` would delete: a skill
+// directory inside Target (a skills dir) or an MCP server named Name inside
+// Target (a config file).
+type PlanPruneEntry struct {
+	Kind   string     `json:"kind"`
+	Target string     `json:"target"`
+	Name   string     `json:"name"`
+	Action PlanAction `json:"action"`
+}
+
+// PlanPruneSkip names a target `sync --prune` would leave alone because it
+// could not prove what the config declares for it, and why.
+type PlanPruneSkip struct {
+	Kind   string `json:"kind"`
+	Target string `json:"target"`
+	Reason string `json:"reason"`
+}
+
 // PlanReport aggregates the planned actions for all managed resources.
 type PlanReport struct {
 	Repositories []PlanRepoEntry    `json:"repositories"`
@@ -189,8 +210,11 @@ type PlanReport struct {
 	Content      []PlanContentEntry `json:"content,omitempty"`
 	MCPs         []PlanMCPEntry     `json:"mcps"`
 	Hooks        []PlanHookEntry    `json:"hooks,omitempty"`
-	HasChanges   bool               `json:"has_changes"`
-	HasErrors    bool               `json:"has_errors"`
+	// Prune and PruneSkipped are filled only by `sync --dry-run --prune`.
+	Prune        []PlanPruneEntry `json:"prune,omitempty"`
+	PruneSkipped []PlanPruneSkip  `json:"prune_skipped,omitempty"`
+	HasChanges   bool             `json:"has_changes"`
+	HasErrors    bool             `json:"has_errors"`
 }
 
 // AuditSkillEntry holds the metadata of a single skill discovered during audit.

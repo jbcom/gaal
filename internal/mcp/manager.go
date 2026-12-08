@@ -19,6 +19,7 @@ import (
 	"github.com/getgaal/gaal/internal/core/agent"
 	"github.com/getgaal/gaal/internal/discover"
 	"github.com/getgaal/gaal/internal/httpx"
+	"github.com/getgaal/gaal/internal/prune"
 	"github.com/getgaal/gaal/internal/urlx"
 )
 
@@ -353,14 +354,21 @@ func mergeIntoTarget(target, name string, entry serverEntry) error {
 	return nil
 }
 
-// Prune removes mcpServers entries from each managed target file whose names
-// are no longer declared in the config for that target. Entries added manually
-// outside of gaal are also removed — callers should only use --prune on files
-// they intend to manage exclusively with gaal.
+// Prune removes the MCP entries PrunePlan lists and nothing else.
 func (m *Manager) Prune(ctx context.Context) error {
 	slog.DebugContext(ctx, "pruning orphan mcp entries")
+	_, err := m.ApplyPrune(ctx, m.PrunePlan(ctx).Items)
+	return err
+}
 
-	// Build expected name set per target path.
+// PrunePlan lists the mcpServers entries a prune would delete: names present
+// in a target file that a config entry writes to but that no entry declares for
+// that file. It writes nothing. A target that cannot be read is skipped and
+// reported. The dry-run and the real prune share this function, which is what
+// keeps the preview exact.
+func (m *Manager) PrunePlan(ctx context.Context) prune.Plan {
+	slog.DebugContext(ctx, "planning mcp prune")
+
 	keepPerTarget := make(map[string]map[string]struct{})
 	for _, mc := range m.resolvedMCPs() {
 		if keepPerTarget[mc.Target] == nil {
@@ -369,38 +377,76 @@ func (m *Manager) Prune(ctx context.Context) error {
 		keepPerTarget[mc.Target][mc.Name] = struct{}{}
 	}
 
+	var plan prune.Plan
 	for target, keep := range keepPerTarget {
+		servers, err := codecFor(target).ReadServers(target)
+		if err != nil {
+			slog.Warn("mcp prune: cannot read target", "target", target, "err", err)
+			plan.Skips = append(plan.Skips, prune.Skip{Kind: prune.KindMCP, Target: target, Reason: fmt.Sprintf("cannot read: %v", err)})
+			continue
+		}
+		for name := range servers {
+			if _, ok := keep[name]; !ok {
+				plan.Items = append(plan.Items, prune.Item{Kind: prune.KindMCP, Target: target, Name: name})
+			}
+		}
+	}
+	plan.Sort()
+	return plan
+}
+
+// ApplyPrune removes the given MCP entries from their target files and returns
+// the ones it removed. Items of other kinds are ignored. A failure on one
+// target does not stop the rest; the failures are joined into the returned
+// error so a prune that could not write what it planned does not report
+// success.
+func (m *Manager) ApplyPrune(ctx context.Context, items []prune.Item) ([]prune.Item, error) {
+	slog.DebugContext(ctx, "applying mcp prune", "items", len(items))
+
+	byTarget := make(map[string][]prune.Item)
+	var order []string
+	for _, it := range items {
+		if it.Kind != prune.KindMCP {
+			continue
+		}
+		if _, seen := byTarget[it.Target]; !seen {
+			order = append(order, it.Target)
+		}
+		byTarget[it.Target] = append(byTarget[it.Target], it)
+	}
+
+	var deleted []prune.Item
+	var errs []error
+	for _, target := range order {
 		codec := codecFor(target)
 		servers, err := codec.ReadServers(target)
 		if err != nil {
 			slog.Warn("mcp prune: cannot read target", "target", target, "err", err)
+			errs = append(errs, fmt.Errorf("pruning mcp entries in %s: %w", target, err))
 			continue
 		}
-		if len(servers) == 0 {
-			continue
-		}
-
-		pruned := false
-		for name := range servers {
-			if _, ok := keep[name]; !ok {
-				slog.Info("pruning orphan mcp entry", "name", name, "target", target)
-				delete(servers, name)
-				pruned = true
+		var removed []prune.Item
+		for _, it := range byTarget[target] {
+			if _, ok := servers[it.Name]; !ok {
+				continue
 			}
+			slog.Info("pruning orphan mcp entry", "name", it.Name, "target", target)
+			delete(servers, it.Name)
+			removed = append(removed, it)
 		}
-		if !pruned {
+		if len(removed) == 0 {
 			continue
 		}
-
 		if err := codec.WriteServers(target, servers); err != nil {
 			slog.Warn("mcp prune: write error", "target", target, "err", err)
+			errs = append(errs, fmt.Errorf("pruning mcp entries in %s: %w", target, err))
 			continue
 		}
 		// Refresh snapshot so next status check reflects the pruned state.
 		m.writeMCPSnapshot(target)
+		deleted = append(deleted, removed...)
 	}
-
-	return nil
+	return deleted, errors.Join(errs...)
 }
 
 // Status returns the presence state of every MCP entry.
