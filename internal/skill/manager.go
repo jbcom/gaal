@@ -242,14 +242,27 @@ func (m *Manager) syncOne(ctx context.Context, sc config.ConfigSkill) error {
 				slog.Debug("installed skill", "name", sk.Name, "agent", agent, "root", root, "dest", dest)
 				m.writeSkillSnapshot(dest)
 				// Record ownership only after the install succeeded: prune
-				// removes only what gaal wrote.
-				written.Add(filepath.Base(sk.Dir))
+				// removes only what gaal wrote, and only while it is still
+				// what gaal wrote.
+				if fingerprint, ferr := prune.FingerprintPath(dest); ferr != nil {
+					slog.Warn("could not fingerprint an installed skill; prune will leave it alone", "dest", dest, "err", ferr)
+				} else {
+					written.Add(filepath.Base(sk.Dir), fingerprint)
+				}
 			}
 			m.saveWritten(written, skillsDir)
 		}
 	}
 
 	return errors.Join(errs...)
+}
+
+// ownedEntry reports whether the manifest owns the skill name in skillsDir and
+// what is there now is still what gaal installed.
+func (m *Manager) ownedEntry(written *prune.Manifest, skillsDir, name string) bool {
+	slog.Debug("checking skill ownership", "dir", skillsDir, "name", name)
+	fingerprint, err := prune.FingerprintPath(filepath.Join(skillsDir, name))
+	return err == nil && written.Owns(name, fingerprint)
 }
 
 // saveWritten persists the ownership manifest for skillsDir after an install
@@ -884,8 +897,12 @@ func (m *Manager) PrunePlan(ctx context.Context) prune.Plan {
 	// expected: the skill dir-names each skills directory must keep.
 	// unresolved: directories an entry targets whose declared set is unknown,
 	// with the sources that make it so.
+	// Both are keyed by the canonical directory, so two spellings of one
+	// directory (a symlinked home, a trailing slash) are judged together;
+	// display keeps the first spelling seen, for the plan.
 	expected := make(map[string]map[string]struct{})
 	unresolved := make(map[string][]string)
+	display := make(map[string]string)
 
 	for _, sc := range m.skills {
 		var selected []SkillMeta
@@ -909,15 +926,19 @@ func (m *Manager) PrunePlan(ctx context.Context) prune.Plan {
 				if err != nil || !ok {
 					continue
 				}
-				if expected[skillsDir] == nil {
-					expected[skillsDir] = make(map[string]struct{})
+				key := prune.Canonical(skillsDir)
+				if _, seen := display[key]; !seen {
+					display[key] = skillsDir
+				}
+				if expected[key] == nil {
+					expected[key] = make(map[string]struct{})
 				}
 				if reason != "" {
-					unresolved[skillsDir] = appendUnique(unresolved[skillsDir], reason)
+					unresolved[key] = appendUnique(unresolved[key], reason)
 					continue
 				}
 				for _, sk := range selected {
-					expected[skillsDir][filepath.Base(sk.Dir)] = struct{}{}
+					expected[key][filepath.Base(sk.Dir)] = struct{}{}
 				}
 			}
 		}
@@ -931,8 +952,9 @@ func (m *Manager) PrunePlan(ctx context.Context) prune.Plan {
 	// entries gaal itself wrote (the ownership manifest) are candidates: a
 	// skill another tool installed, or one a repository tracks, is never
 	// pruned however it is named.
-	for skillsDir, keep := range expected {
-		if reasons := unresolved[skillsDir]; len(reasons) > 0 {
+	for key, keep := range expected {
+		skillsDir := display[key]
+		if reasons := unresolved[key]; len(reasons) > 0 {
 			plan.Skips = append(plan.Skips, prune.Skip{Kind: prune.KindSkill, Target: skillsDir, Reason: strings.Join(reasons, "; ")})
 			continue
 		}
@@ -948,7 +970,7 @@ func (m *Manager) PrunePlan(ctx context.Context) prune.Plan {
 			if _, ok := keep[entry.Name()]; ok {
 				continue
 			}
-			if !written.Has(entry.Name()) {
+			if !m.ownedEntry(written, skillsDir, entry.Name()) {
 				continue
 			}
 			plan.Items = append(plan.Items, prune.Item{Kind: prune.KindSkill, Target: skillsDir, Name: entry.Name()})
@@ -976,9 +998,10 @@ func (m *Manager) ApplyPrune(ctx context.Context, items []prune.Item) ([]prune.I
 			written = prune.OpenManifest(m.stateDir, prune.KindSkill, it.Target)
 			manifests[it.Target] = written
 		}
-		// The planner only lists what the manifest owns; check again so an
-		// item that did not come from it can never delete anything.
-		if !written.Has(it.Name) {
+		// The planner only lists what the manifest owns; check again, against
+		// what is on disk now, so an item that did not come from it, or one
+		// replaced since planning, can never delete anything.
+		if !m.ownedEntry(written, it.Target, it.Name) {
 			slog.Warn("refusing to prune a skill gaal did not write", "path", it.Path())
 			continue
 		}

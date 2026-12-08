@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/getgaal/gaal/internal/config"
-	"github.com/getgaal/gaal/internal/prune"
 )
 
 func TestMergeIntoTarget_CreatesNewFile(t *testing.T) {
@@ -811,12 +810,7 @@ func TestMCPPrune_RemovesOrphanEntry(t *testing.T) {
 
 	// gaal wrote both entries earlier; the config now declares only "kept".
 	state := t.TempDir()
-	written := prune.OpenManifest(state, prune.KindMCP, target)
-	written.Add("kept")
-	written.Add("orphan")
-	if err := written.Save(); err != nil {
-		t.Fatal(err)
-	}
+	recordWritten(t, state, target, "kept", "orphan")
 	cfg := []config.ConfigMcp{
 		{Name: "kept", Target: target, Inline: &config.ConfigMcpItem{Command: "node"}},
 	}

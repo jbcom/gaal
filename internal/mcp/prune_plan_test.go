@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -192,7 +193,7 @@ func TestApplyPrune_ReportsAFailedWrite(t *testing.T) {
 	if len(deleted) != 0 {
 		t.Errorf("nothing was removed, got %v", deleted)
 	}
-	if !prune.OpenManifest(state, prune.KindMCP, target).Has("orphan") {
+	if !slices.Contains(prune.OpenManifest(state, prune.KindMCP, target).Names(), "orphan") {
 		t.Error("an entry that could not be removed stays owned")
 	}
 }

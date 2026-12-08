@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -205,12 +206,7 @@ func TestPrunePlan_KeepsHiddenEntriesAndFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	manifest := prune.OpenManifest(u.state, prune.KindSkill, dir)
-	manifest.Add(".system")
-	manifest.Add("README.md")
-	if err := manifest.Save(); err != nil {
-		t.Fatal(err)
-	}
+	recordWritten(t, u.state, dir, ".system", "README.md")
 
 	plan := u.manager([]config.ConfigSkill{entry}).PrunePlan(context.Background())
 
@@ -247,8 +243,7 @@ func TestApplyPrune_ReportsAFailedDeletion(t *testing.T) {
 	if got := names(deleted); len(got) != 1 || filepath.Base(got[0]) != "removable" {
 		t.Errorf("only the removable entry was deleted, got %v", got)
 	}
-	owned := prune.OpenManifest(u.state, prune.KindSkill, dir)
-	if !owned.Has("stuck") || owned.Has("removable") {
-		t.Errorf("ownership must follow the deletion, manifest holds %v", owned.Names())
+	if got := prune.OpenManifest(u.state, prune.KindSkill, dir).Names(); !slices.Contains(got, "stuck") || slices.Contains(got, "removable") {
+		t.Errorf("ownership must follow the deletion, manifest holds %v", got)
 	}
 }

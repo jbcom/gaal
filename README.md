@@ -263,7 +263,10 @@ gaal records what it writes in an ownership manifest in its state directory
 file; nothing is written into your repositories). Prune deletes only entries
 that manifest lists, so a skill another tool installed, a skill a repository
 tracks, or a server an app added to the same MCP file is never removed, however
-it is named. A manifest that is missing, corrupt or for another target owns
+it is named. The manifest records a fingerprint of what gaal wrote, so a skill
+or server you edited, or deleted and recreated under the same name, is no
+longer gaal's and is left alone too. Two spellings of one directory (a
+symlinked path) share one record. A manifest that is missing, corrupt or for another target owns
 nothing and prune deletes nothing. That means entries gaal installed before
 the manifest existed, and entries recorded in a manifest that was lost with
 the cache, are not pruned: remove those by hand once.

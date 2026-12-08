@@ -89,17 +89,82 @@ func TestSync_ForgetsServersRemovedFromTheFile(t *testing.T) {
 	}
 }
 
-func TestSync_DoesNotRecordAServerItFailedToWrite(t *testing.T) {
+// A target whose agent is not installed (its parent directory is missing) is
+// skipped without error and nothing is recorded: gaal wrote nothing.
+func TestSync_DoesNotRecordAServerItDidNotWrite(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "absent-dir")
-	target := filepath.Join(dir, ".mcp.json") // parent does not exist: the upsert refuses
+	target := filepath.Join(dir, ".mcp.json")
 	state := t.TempDir()
-	if err := NewManager([]config.ConfigMcp{inline("kept", target)}, "", "", state).Sync(context.Background()); err == nil {
-		t.Skip("the upsert created the parent directory on this platform")
+	if err := NewManager([]config.ConfigMcp{inline("kept", target)}, "", "", state).Sync(context.Background()); err != nil {
+		t.Fatalf("a missing parent is a skip, not an error: %v", err)
+	}
+	if got := prune.OpenManifest(state, prune.KindMCP, target).Names(); len(got) != 0 {
+		t.Errorf("gaal wrote nothing, so it owns nothing, manifest holds %v", got)
 	}
 	if _, err := os.Stat(dir); err == nil {
-		t.Skip("parent exists")
+		t.Error("sync must not create the agent's directory")
 	}
-	if prune.OpenManifest(state, prune.KindMCP, target).Has("kept") {
-		t.Error("gaal wrote nothing, so it owns nothing")
+}
+
+// The review hole: gaal upserts a server, its owner removes it and adds their
+// own under the same name before the next sync.
+func TestPrune_LeavesAServerReplacedBetweenSyncs(t *testing.T) {
+	target := filepath.Join(t.TempDir(), ".mcp.json")
+	state := t.TempDir()
+	if err := NewManager([]config.ConfigMcp{inline("kept", target), inline("dropped", target)}, "", "", state).Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// Replaced by a different server of the same name.
+	servers, err := codecFor(target).ReadServers(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers["dropped"] = serverEntry{Command: "python"}
+	if err := codecFor(target).WriteServers(target, servers); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager([]config.ConfigMcp{inline("kept", target)}, "", "", state)
+	if plan := m.PrunePlan(context.Background()); len(plan.Items) != 0 {
+		t.Errorf("an entry that is not what gaal wrote is not gaal's, got %v", plan.Items)
+	}
+	if got, err := m.ApplyPrune(context.Background(), []prune.Item{{Kind: prune.KindMCP, Target: target, Name: "dropped"}}); err != nil || len(got) != 0 {
+		t.Errorf("ApplyPrune must re-check ownership, deleted %v err %v", got, err)
+	}
+	if got := serverNames(t, target); !reflect.DeepEqual(got, []string{"dropped", "kept"}) {
+		t.Errorf("file holds %v", got)
+	}
+}
+
+func TestPrune_ASymlinkedTargetSharesTheManifest(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, ".mcp.json")
+	state := t.TempDir()
+	if err := NewManager([]config.ConfigMcp{inline("kept", target), inline("dropped", target)}, "", "", state).Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, linkDir); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	m := NewManager([]config.ConfigMcp{inline("kept", filepath.Join(linkDir, ".mcp.json"))}, "", "", state)
+	if plan := m.PrunePlan(context.Background()); len(plan.Items) != 1 || plan.Items[0].Name != "dropped" {
+		t.Errorf("want dropped found through the symlinked spelling, got %v", plan.Items)
+	}
+}
+
+// recordWritten marks names in target as written by gaal with their current
+// content, for tests that build the file by hand instead of running Sync.
+func recordWritten(t *testing.T, state, target string, names ...string) {
+	t.Helper()
+	servers, err := codecFor(target).ReadServers(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := prune.OpenManifest(state, prune.KindMCP, target)
+	for _, name := range names {
+		m.Add(name, entryFingerprint(servers[name]))
+	}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
 	}
 }
