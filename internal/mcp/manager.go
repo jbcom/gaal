@@ -237,11 +237,46 @@ func (m *Manager) syncOne(ctx context.Context, mc config.ConfigMcp) error {
 		return fmt.Errorf("no source or inline config provided")
 	}
 
-	if err := mergeIntoTarget(mc.Target, mc.Name, entry); err != nil {
+	written, err := upsertIntoTarget(mc.Target, mc.Name, entry)
+	if err != nil {
 		return err
 	}
+	if !written {
+		return nil // the target's agent is not installed: nothing was written, nothing is owned
+	}
 	m.writeMCPSnapshot(mc.Target)
+	// Record ownership only after the write succeeded: prune removes only
+	// what gaal wrote, and only while it is still what gaal wrote.
+	m.recordWritten(mc.Target, mc.Name)
 	return nil
+}
+
+// recordWritten notes in the target's ownership manifest that gaal wrote name,
+// and forgets recorded names the file no longer holds, so a server its owner
+// removed and someone else later re-adds under the same name is not mistaken
+// for gaal's. A failure to save is logged, not returned: the worst outcome is
+// that prune leaves a server alone.
+func (m *Manager) recordWritten(target, name string) {
+	slog.Debug("recording written mcp entry", "name", name, "target", target)
+	written := prune.OpenManifest(m.stateDir, prune.KindMCP, target)
+	servers, err := codecFor(target).ReadServers(target)
+	if err != nil {
+		slog.Warn("could not read back the mcp entries gaal wrote; prune will leave them alone", "target", target, "err", err)
+		return
+	}
+	for _, recorded := range written.Names() {
+		if _, present := servers[recorded]; !present {
+			written.Remove(recorded)
+		}
+	}
+	// Fingerprint the entry as the file holds it now, read back through the
+	// codec, so planning later compares like with like.
+	if entry, present := servers[name]; present {
+		written.Add(name, entryFingerprint(entry))
+	}
+	if err := written.Save(); err != nil {
+		slog.Warn("could not record the mcp entries gaal wrote; prune will leave them alone", "target", target, "err", err)
+	}
 }
 
 // writeMCPSnapshot records the current state of the target config file so that
@@ -313,6 +348,24 @@ func fetchRemoteEntry(ctx context.Context, rawURL, name string) (serverEntry, er
 	return serverEntry{}, fmt.Errorf("no server entry found in %s", safeURL)
 }
 
+// entryFingerprint hashes a server entry as a codec returns it.
+func entryFingerprint(entry serverEntry) string {
+	slog.Debug("fingerprinting mcp entry", "type", entry.Type)
+	data, err := json.Marshal(entry)
+	if err != nil {
+		return ""
+	}
+	return prune.FingerprintBytes(data)
+}
+
+// ownedServer reports whether the manifest owns the server name and the entry
+// the file holds now is still what gaal wrote.
+func ownedServer(written *prune.Manifest, servers map[string]serverEntry, name string) bool {
+	slog.Debug("checking mcp ownership", "name", name)
+	entry, present := servers[name]
+	return present && written.Owns(name, entryFingerprint(entry))
+}
+
 // mergeIntoTarget reads the target config file (JSON or TOML, picked by
 // extension), upserts the named entry, and writes it back. If the target's
 // parent directory does not already exist the entry is silently skipped:
@@ -320,6 +373,14 @@ func fetchRemoteEntry(ctx context.Context, rawURL, name string) (serverEntry, er
 // that exists but is not a directory is reported as an error (user
 // misconfiguration).
 func mergeIntoTarget(target, name string, entry serverEntry) error {
+	_, err := upsertIntoTarget(target, name, entry)
+	return err
+}
+
+// upsertIntoTarget is mergeIntoTarget that also reports whether it wrote: false
+// with a nil error means the target's parent directory does not exist and the
+// entry was skipped.
+func upsertIntoTarget(target, name string, entry serverEntry) (bool, error) {
 	slog.Debug("merging mcp entry into target", "name", name, "target", target)
 
 	parent := filepath.Dir(target)
@@ -328,18 +389,18 @@ func mergeIntoTarget(target, name string, entry serverEntry) error {
 		if os.IsNotExist(err) {
 			slog.Warn("mcp: skipping entry — target parent directory does not exist",
 				"name", name, "target", target, "parent", parent)
-			return nil
+			return false, nil
 		}
-		return fmt.Errorf("stat %s: %w", parent, err)
+		return false, fmt.Errorf("stat %s: %w", parent, err)
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("%s is not a directory", parent)
+		return false, fmt.Errorf("%s is not a directory", parent)
 	}
 
 	codec := codecFor(target)
 	servers, err := codec.ReadServers(target)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if servers == nil {
 		servers = map[string]serverEntry{}
@@ -347,11 +408,11 @@ func mergeIntoTarget(target, name string, entry serverEntry) error {
 	servers[name] = entry
 
 	if err := codec.WriteServers(target, servers); err != nil {
-		return fmt.Errorf("writing config %s: %w", target, err)
+		return false, fmt.Errorf("writing config %s: %w", target, err)
 	}
 
 	slog.Debug("mcp config updated", "name", name, "target", target)
-	return nil
+	return true, nil
 }
 
 // Prune removes the MCP entries PrunePlan lists and nothing else.
@@ -369,26 +430,37 @@ func (m *Manager) Prune(ctx context.Context) error {
 func (m *Manager) PrunePlan(ctx context.Context) prune.Plan {
 	slog.DebugContext(ctx, "planning mcp prune")
 
+	// Keyed by the canonical path so two spellings of one file are judged
+	// together; display keeps the first spelling seen, for the plan.
 	keepPerTarget := make(map[string]map[string]struct{})
+	display := make(map[string]string)
 	for _, mc := range m.resolvedMCPs() {
-		if keepPerTarget[mc.Target] == nil {
-			keepPerTarget[mc.Target] = make(map[string]struct{})
+		key := prune.Canonical(mc.Target)
+		if keepPerTarget[key] == nil {
+			keepPerTarget[key] = make(map[string]struct{})
+			display[key] = mc.Target
 		}
-		keepPerTarget[mc.Target][mc.Name] = struct{}{}
+		keepPerTarget[key][mc.Name] = struct{}{}
 	}
 
 	var plan prune.Plan
-	for target, keep := range keepPerTarget {
+	for key, keep := range keepPerTarget {
+		target := display[key]
 		servers, err := codecFor(target).ReadServers(target)
 		if err != nil {
 			slog.Warn("mcp prune: cannot read target", "target", target, "err", err)
 			plan.Skips = append(plan.Skips, prune.Skip{Kind: prune.KindMCP, Target: target, Reason: fmt.Sprintf("cannot read: %v", err)})
 			continue
 		}
+		// Only servers gaal itself wrote (the ownership manifest) are
+		// candidates: one an app or the user added to the same file is never
+		// pruned however it is named.
+		written := prune.OpenManifest(m.stateDir, prune.KindMCP, target)
 		for name := range servers {
-			if _, ok := keep[name]; !ok {
-				plan.Items = append(plan.Items, prune.Item{Kind: prune.KindMCP, Target: target, Name: name})
+			if _, ok := keep[name]; ok || !ownedServer(written, servers, name) {
+				continue
 			}
+			plan.Items = append(plan.Items, prune.Item{Kind: prune.KindMCP, Target: target, Name: name})
 		}
 	}
 	plan.Sort()
@@ -425,9 +497,17 @@ func (m *Manager) ApplyPrune(ctx context.Context, items []prune.Item) ([]prune.I
 			errs = append(errs, fmt.Errorf("pruning mcp entries in %s: %w", target, err))
 			continue
 		}
+		written := prune.OpenManifest(m.stateDir, prune.KindMCP, target)
 		var removed []prune.Item
 		for _, it := range byTarget[target] {
 			if _, ok := servers[it.Name]; !ok {
+				continue
+			}
+			// The planner only lists what the manifest owns; check again,
+			// against the file as it is now, so an item that did not come from
+			// it, or one replaced since planning, can never delete anything.
+			if !ownedServer(written, servers, it.Name) {
+				slog.Warn("refusing to prune an mcp entry gaal did not write", "name", it.Name, "target", target)
 				continue
 			}
 			slog.Info("pruning orphan mcp entry", "name", it.Name, "target", target)
@@ -444,6 +524,12 @@ func (m *Manager) ApplyPrune(ctx context.Context, items []prune.Item) ([]prune.I
 		}
 		// Refresh snapshot so next status check reflects the pruned state.
 		m.writeMCPSnapshot(target)
+		for _, it := range removed {
+			written.Remove(it.Name)
+		}
+		if err := written.Save(); err != nil {
+			slog.Warn("could not update the mcp ownership manifest", "target", target, "err", err)
+		}
 		deleted = append(deleted, removed...)
 	}
 	return deleted, errors.Join(errs...)

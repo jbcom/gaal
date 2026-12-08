@@ -808,11 +808,13 @@ func TestMCPPrune_RemovesOrphanEntry(t *testing.T) {
 	initial := `{"mcpServers":{"kept":{"command":"node"},"orphan":{"command":"python"}}}`
 	os.WriteFile(target, []byte(initial), 0o644)
 
-	// Config only declares "kept".
+	// gaal wrote both entries earlier; the config now declares only "kept".
+	state := t.TempDir()
+	recordWritten(t, state, target, "kept", "orphan")
 	cfg := []config.ConfigMcp{
 		{Name: "kept", Target: target, Inline: &config.ConfigMcpItem{Command: "node"}},
 	}
-	m := NewManager(cfg, "", "", "")
+	m := NewManager(cfg, "", "", state)
 	if err := m.Prune(context.Background()); err != nil {
 		t.Fatalf("Prune returned error: %v", err)
 	}

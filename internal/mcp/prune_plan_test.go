@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -25,6 +26,27 @@ func writeServers(t *testing.T, path string, servers ...string) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// addServer adds a server entry to an existing .mcp.json the way an app would.
+func addServer(t *testing.T, path, name string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["mcpServers"][name] = map[string]string{"command": "node"}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, out, 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -64,17 +86,27 @@ func keyOf(items []prune.Item) []string {
 func TestPrunePlan_PreviewsExactlyWhatPruneDeletes(t *testing.T) {
 	work := t.TempDir()
 	var targets []string
-	var cfg []config.ConfigMcp
+	var cfg, wrote []config.ConfigMcp
 	for _, repo := range []string{"repo-a", "repo-b"} {
 		if err := os.MkdirAll(filepath.Join(work, repo), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		target := filepath.Join(work, repo, ".mcp.json")
-		writeServers(t, target, "kept", "orphan", "hand-added")
 		targets = append(targets, target)
 		cfg = append(cfg, config.ConfigMcp{Name: "kept", Target: target, Inline: &config.ConfigMcpItem{Command: "node"}})
+		wrote = append(wrote,
+			config.ConfigMcp{Name: "kept", Target: target, Inline: &config.ConfigMcpItem{Command: "node"}},
+			config.ConfigMcp{Name: "orphan", Target: target, Inline: &config.ConfigMcpItem{Command: "node"}})
 	}
-	m := NewManager(cfg, "", work, t.TempDir())
+	state := t.TempDir()
+	// gaal wrote kept and orphan; hand-added was put there by someone else.
+	if err := NewManager(wrote, "", work, state).Sync(context.Background()); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	for _, target := range targets {
+		addServer(t, target, "hand-added")
+	}
+	m := NewManager(cfg, "", work, state)
 
 	plan := m.PrunePlan(context.Background())
 
@@ -84,8 +116,8 @@ func TestPrunePlan_PreviewsExactlyWhatPruneDeletes(t *testing.T) {
 		}
 	}
 	planned := keyOf(plan.Items)
-	if len(planned) != 4 {
-		t.Fatalf("want orphan and hand-added in both targets, got %v", planned)
+	if len(planned) != 2 || !strings.HasSuffix(planned[0], "#orphan") || !strings.HasSuffix(planned[1], "#orphan") {
+		t.Fatalf("want only the orphan gaal wrote, in both targets, got %v", planned)
 	}
 
 	deleted, err := m.ApplyPrune(context.Background(), plan.Items)
@@ -96,8 +128,8 @@ func TestPrunePlan_PreviewsExactlyWhatPruneDeletes(t *testing.T) {
 		t.Errorf("deleted %v, plan promised %v", keyOf(deleted), planned)
 	}
 	for _, target := range targets {
-		if got := serverNames(t, target); !reflect.DeepEqual(got, []string{"kept"}) {
-			t.Errorf("%s holds %v after prune, want only kept", target, got)
+		if got := serverNames(t, target); !reflect.DeepEqual(got, []string{"hand-added", "kept"}) {
+			t.Errorf("%s holds %v after prune, want kept and hand-added", target, got)
 		}
 	}
 }
@@ -131,9 +163,15 @@ func TestPrunePlan_MissingTargetHasNothingToPrune(t *testing.T) {
 func TestApplyPrune_ReportsAFailedWrite(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, ".mcp.json")
-	writeServers(t, target, "kept", "orphan")
-	cfg := []config.ConfigMcp{{Name: "kept", Target: target, Inline: &config.ConfigMcpItem{Command: "node"}}}
-	m := NewManager(cfg, "", "", "")
+	state := t.TempDir()
+	both := []config.ConfigMcp{
+		{Name: "kept", Target: target, Inline: &config.ConfigMcpItem{Command: "node"}},
+		{Name: "orphan", Target: target, Inline: &config.ConfigMcpItem{Command: "node"}},
+	}
+	if err := NewManager(both, "", "", state).Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(both[:1], "", "", state)
 	plan := m.PrunePlan(context.Background())
 	if len(plan.Items) != 1 {
 		t.Fatalf("setup: want one candidate, got %v", plan.Items)
@@ -154,5 +192,8 @@ func TestApplyPrune_ReportsAFailedWrite(t *testing.T) {
 	}
 	if len(deleted) != 0 {
 		t.Errorf("nothing was removed, got %v", deleted)
+	}
+	if !slices.Contains(prune.OpenManifest(state, prune.KindMCP, target).Names(), "orphan") {
+		t.Error("an entry that could not be removed stays owned")
 	}
 }

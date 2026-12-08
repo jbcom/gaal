@@ -176,7 +176,9 @@ func TestManager_Prune_TargetSubdir(t *testing.T) {
 	skills := []config.ConfigSkill{
 		{Source: sourceDir, Agents: []string{"claude-code"}, Global: true, TargetSubdir: "personal-workflow"},
 	}
-	m := NewManager(skills, t.TempDir(), home, t.TempDir(), "", false)
+	state := t.TempDir()
+	recordWritten(t, state, targetRoot, "kept", "stale")
+	m := NewManager(skills, t.TempDir(), home, t.TempDir(), state, false)
 	if err := m.Prune(context.Background()); err != nil {
 		t.Fatalf("Prune: %v", err)
 	}

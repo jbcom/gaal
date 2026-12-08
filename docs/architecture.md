@@ -207,7 +207,7 @@ The public surface of the package. All `cmd/*.go` files import only this package
 | `New()` / `NewWithOptions()` | Constructors |
 | `RunOnce()` / `RunService()` | Sync entry-points |
 | `Plan()` / `DryRun()` | Compute sync plan; `DryRun` also renders to stdout |
-| `PrunePlan()` / `Prune()` | List, then remove, the skills and MCP entries no longer in config; `sync --dry-run --prune` prints the same plan |
+| `PrunePlan()` / `Prune()` | List, then remove, the skills and MCP entries gaal wrote (ownership manifest in the state dir) that are no longer in config; `sync --dry-run --prune` prints the same plan |
 | `Collect()`, `Status()`, `Audit()`, `Info()`, `Init()` | Thin wrappers that delegate to `ops/` |
 | `ListAgents()` / `AgentDetail()` | Agent registry queries |
 | `BuildImportCandidates()` / `InitFromPlan()` | Import-mode init helpers |

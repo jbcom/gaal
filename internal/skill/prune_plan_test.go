@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -51,11 +52,21 @@ func (u umbrella) projectEntry(selected ...string) config.ConfigSkill {
 	return config.ConfigSkill{Source: u.source, Select: selected, Agents: []string{"claude-code"}, Roots: []string{"repo-a", "repo-b"}}
 }
 
+// install runs a real Sync of the given entry, so the skills it writes are
+// recorded in the manifest exactly as they are in production.
+func (u umbrella) install(t *testing.T, entry config.ConfigSkill) {
+	t.Helper()
+	if err := u.manager([]config.ConfigSkill{entry}).Sync(context.Background()); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+}
+
 func (u umbrella) skillsDir(repo string) string {
 	return filepath.Join(u.work, repo, ".claude", "skills")
 }
 
-// plant creates an entry with a SKILL.md so it looks like an installed skill.
+// plant creates an entry with a SKILL.md so it looks like an installed skill
+// that some other tool (or the repository itself) put there.
 func plant(t *testing.T, dir, name string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
@@ -90,12 +101,11 @@ func listDir(t *testing.T, dir string) []string {
 
 // TestPrunePlan_PreviewsExactlyWhatPruneDeletes is the #32 contract: the plan
 // a dry-run prints is the set of paths a real prune removes, and planning
-// deletes nothing.
+// deletes nothing. Entries gaal never wrote are in neither (#31).
 func TestPrunePlan_PreviewsExactlyWhatPruneDeletes(t *testing.T) {
 	u := newUmbrella(t, "kept", "orphan")
+	u.install(t, u.projectEntry("kept", "orphan"))
 	for _, repo := range u.repos {
-		plant(t, u.skillsDir(repo), "kept")
-		plant(t, u.skillsDir(repo), "orphan")
 		plant(t, u.skillsDir(repo), "someone-elses")
 	}
 	m := u.manager([]config.ConfigSkill{u.projectEntry("kept")})
@@ -111,8 +121,9 @@ func TestPrunePlan_PreviewsExactlyWhatPruneDeletes(t *testing.T) {
 		t.Fatalf("unexpected skips: %v", plan.Skips)
 	}
 	planned := names(plan.Items)
-	if len(planned) != 4 {
-		t.Fatalf("expected orphan and someone-elses in both repos, got %v", planned)
+	want := []string{filepath.Join(u.skillsDir("repo-a"), "orphan"), filepath.Join(u.skillsDir("repo-b"), "orphan")}
+	if !reflect.DeepEqual(planned, want) {
+		t.Fatalf("plan = %v, want only what gaal wrote and no longer declares: %v", planned, want)
 	}
 
 	deleted, err := m.ApplyPrune(context.Background(), plan.Items)
@@ -123,8 +134,8 @@ func TestPrunePlan_PreviewsExactlyWhatPruneDeletes(t *testing.T) {
 		t.Errorf("deleted %v, plan promised %v", names(deleted), planned)
 	}
 	for _, repo := range u.repos {
-		if got := listDir(t, u.skillsDir(repo)); !reflect.DeepEqual(got, []string{"kept"}) {
-			t.Errorf("%s holds %v after prune, want only kept", repo, got)
+		if got := listDir(t, u.skillsDir(repo)); !reflect.DeepEqual(got, []string{"kept", "someone-elses"}) {
+			t.Errorf("%s holds %v after prune, want kept and someone-elses", repo, got)
 		}
 	}
 }
@@ -132,11 +143,14 @@ func TestPrunePlan_PreviewsExactlyWhatPruneDeletes(t *testing.T) {
 // TestPrune_DeletesNothingBeyondItsPlan: Prune is plan + apply, so a path
 // created after planning cannot be deleted by applying the earlier plan.
 func TestPrune_DeletesNothingBeyondItsPlan(t *testing.T) {
-	u := newUmbrella(t, "kept")
+	u := newUmbrella(t, "kept", "orphan")
+	entry := u.projectEntry("kept", "orphan")
+	entry.Roots = []string{"repo-a"}
+	u.install(t, entry)
 	dir := u.skillsDir("repo-a")
-	plant(t, dir, "kept")
-	plant(t, dir, "orphan")
-	m := u.manager([]config.ConfigSkill{u.projectEntry("kept")})
+	narrowed := u.projectEntry("kept")
+	narrowed.Roots = []string{"repo-a"}
+	m := u.manager([]config.ConfigSkill{narrowed})
 
 	plan := m.PrunePlan(context.Background())
 	plant(t, dir, "created-after-planning")
@@ -155,14 +169,15 @@ func TestPrune_DeletesNothingBeyondItsPlan(t *testing.T) {
 // dry-run, which a real sync (it fetches first) would then not delete. The
 // directory is reported as skipped instead.
 func TestPrunePlan_SkipsADirectoryWhenASourceIsNotCached(t *testing.T) {
-	u := newUmbrella(t, "kept")
-	dir := u.skillsDir("repo-a")
-	plant(t, dir, "kept")
-	plant(t, dir, "from-remote")
-	cached := u.projectEntry("kept")
+	u := newUmbrella(t, "kept", "orphan")
+	cached := u.projectEntry("kept", "orphan")
 	cached.Roots = []string{"repo-a"}
+	u.install(t, cached)
+	dir := u.skillsDir("repo-a")
+	narrowed := u.projectEntry("kept")
+	narrowed.Roots = []string{"repo-a"}
 	uncached := config.ConfigSkill{Source: "owner/not-cloned-yet", Agents: []string{"claude-code"}, Roots: []string{"repo-a"}}
-	m := u.manager([]config.ConfigSkill{cached, uncached})
+	m := u.manager([]config.ConfigSkill{narrowed, uncached})
 
 	plan := m.PrunePlan(context.Background())
 
@@ -177,42 +192,48 @@ func TestPrunePlan_SkipsADirectoryWhenASourceIsNotCached(t *testing.T) {
 	}
 }
 
+// Hidden entries and plain files are never candidates, even if a manifest
+// somehow lists them.
 func TestPrunePlan_KeepsHiddenEntriesAndFiles(t *testing.T) {
 	u := newUmbrella(t, "kept")
+	entry := u.projectEntry("kept")
+	entry.Roots = []string{"repo-a"}
+	u.install(t, entry)
 	dir := u.skillsDir("repo-a")
-	plant(t, dir, "kept")
 	if err := os.MkdirAll(filepath.Join(dir, ".system", "bundled"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	entry := u.projectEntry("kept")
-	entry.Roots = []string{"repo-a"}
+	recordWritten(t, u.state, dir, ".system", "README.md")
+
 	plan := u.manager([]config.ConfigSkill{entry}).PrunePlan(context.Background())
+
 	if len(plan.Items) != 0 {
 		t.Errorf("hidden entries and plain files are never candidates, got %v", names(plan.Items))
 	}
 }
 
 // TestApplyPrune_ReportsAFailedDeletion: a prune that could not delete what it
-// planned must say so, not log a warning and exit 0.
+// planned must say so, not log a warning and exit 0, and it keeps ownership
+// of the entry it could not delete.
 func TestApplyPrune_ReportsAFailedDeletion(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("directory permissions do not block deletes the same way on Windows")
 	}
-	u := newUmbrella(t, "kept")
+	u := newUmbrella(t, "kept", "stuck", "removable")
+	entry := u.projectEntry("kept", "stuck", "removable")
+	entry.Roots = []string{"repo-a"}
+	u.install(t, entry)
 	dir := u.skillsDir("repo-a")
-	plant(t, dir, "kept")
-	plant(t, dir, "stuck")
-	plant(t, dir, "removable")
 	if err := os.Chmod(filepath.Join(dir, "stuck"), 0o555); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "stuck"), 0o755) })
-	entry := u.projectEntry("kept")
-	entry.Roots = []string{"repo-a"}
-	m := u.manager([]config.ConfigSkill{entry})
+	narrowed := u.projectEntry("kept")
+	narrowed.Roots = []string{"repo-a"}
+	m := u.manager([]config.ConfigSkill{narrowed})
 
 	deleted, err := m.ApplyPrune(context.Background(), m.PrunePlan(context.Background()).Items)
 
@@ -221,5 +242,8 @@ func TestApplyPrune_ReportsAFailedDeletion(t *testing.T) {
 	}
 	if got := names(deleted); len(got) != 1 || filepath.Base(got[0]) != "removable" {
 		t.Errorf("only the removable entry was deleted, got %v", got)
+	}
+	if got := prune.OpenManifest(u.state, prune.KindSkill, dir).Names(); !slices.Contains(got, "stuck") || slices.Contains(got, "removable") {
+		t.Errorf("ownership must follow the deletion, manifest holds %v", got)
 	}
 }
