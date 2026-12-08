@@ -168,3 +168,27 @@ func recordWritten(t *testing.T, state, target string, names ...string) {
 		t.Fatal(err)
 	}
 }
+
+// A server synced through each codec is owned on the very next plan: the
+// fingerprint is taken from what the codec reads back, and the planner reads
+// it the same way. A codec that normalised entries differently on read and on
+// write would silently stop prune from removing anything.
+func TestPrune_FreshlySyncedServersAreOwnedThroughEveryCodec(t *testing.T) {
+	for _, file := range []string{".mcp.json", "config.toml", "opencode.json"} {
+		t.Run(file, func(t *testing.T) {
+			target := filepath.Join(t.TempDir(), file)
+			state := t.TempDir()
+			both := []config.ConfigMcp{inline("kept", target), inline("dropped", target)}
+			if err := NewManager(both, "", "", state).Sync(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			plan := NewManager(both[:1], "", "", state).PrunePlan(context.Background())
+			if len(plan.Items) != 1 || plan.Items[0].Name != "dropped" {
+				t.Fatalf("want exactly dropped owned and listed, got items %v skips %v", plan.Items, plan.Skips)
+			}
+			if got := NewManager(both, "", "", state).PrunePlan(context.Background()); len(got.Items) != 0 {
+				t.Errorf("declared servers are never candidates, got %v", got.Items)
+			}
+		})
+	}
+}

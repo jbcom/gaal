@@ -53,7 +53,7 @@ type manifestRecord struct {
 	Entries map[string]string `json:"entries"`
 }
 
-// Canonical returns path made absolute-clean with symlinks resolved on its
+// Canonical returns path made absolute and clean, with symlinks resolved on its
 // longest existing prefix, so a path that does not exist yet still maps to the
 // same key as the directory it will be created in. Two spellings of one
 // directory (a symlinked home, /tmp versus /private/tmp, a trailing separator)
@@ -61,6 +61,9 @@ type manifestRecord struct {
 func Canonical(path string) string {
 	slog.Debug("canonicalising path", "path", path)
 	clean := filepath.Clean(path)
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
 	var tail []string
 	for current := clean; ; {
 		if resolved, err := filepath.EvalSymlinks(current); err == nil {

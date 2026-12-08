@@ -101,10 +101,10 @@ func TestManifest_UntrustworthyFilesOwnNothing(t *testing.T) {
 	}{
 		{"corrupt JSON", func(t *testing.T, path string) { writeFile(t, path, "{not json") }},
 		{"another target's record under this file name", func(t *testing.T, path string) {
-			writeFile(t, path, `{"version":1,"kind":"skill","target":"/somewhere/else","names":["x"]}`)
+			writeFile(t, path, `{"version":2,"kind":"skill","target":"/somewhere/else","entries":{"x":"fp"}}`)
 		}},
 		{"another kind", func(t *testing.T, path string) {
-			writeFile(t, path, `{"version":1,"kind":"mcp","target":"/w/skills","names":["x"]}`)
+			writeFile(t, path, `{"version":2,"kind":"mcp","target":"/w/skills","entries":{"x":"fp"}}`)
 		}},
 		{"an unknown version", func(t *testing.T, path string) {
 			writeFile(t, path, `{"version":99,"kind":"skill","target":"/w/skills","entries":{"x":"fp"}}`)
@@ -202,6 +202,7 @@ func TestCanonical(t *testing.T) {
 		{"existing dir through a link", link, want},
 		{"trailing separator", real + string(filepath.Separator), want},
 		{"missing leaf under a linked parent", filepath.Join(link, "not", "yet"), filepath.Join(want, "not", "yet")},
+		{"relative path is made absolute", "rel/dir", filepath.Join(mustGetwd(t), "rel", "dir")},
 		{"nothing exists", filepath.Join(string(filepath.Separator), "no-such-root-dir", "x"), filepath.Join(string(filepath.Separator), "no-such-root-dir", "x")},
 	}
 	for _, tt := range tests {
@@ -260,4 +261,16 @@ func TestFingerprintBytes(t *testing.T) {
 	if first != again || first == other {
 		t.Error("FingerprintBytes must be a stable content hash")
 	}
+}
+
+func mustGetwd(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved, err := filepath.EvalSymlinks(wd); err == nil {
+		wd = resolved
+	}
+	return wd
 }
