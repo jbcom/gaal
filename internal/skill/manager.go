@@ -232,6 +232,7 @@ func (m *Manager) syncOne(ctx context.Context, sc config.ConfigSkill) error {
 				continue
 			}
 
+			written := prune.OpenManifest(m.stateDir, prune.KindSkill, skillsDir)
 			for _, sk := range selected {
 				dest := filepath.Join(skillsDir, filepath.Base(sk.Dir))
 				if err := installSkill(sk.Dir, dest); err != nil {
@@ -240,11 +241,32 @@ func (m *Manager) syncOne(ctx context.Context, sc config.ConfigSkill) error {
 				}
 				slog.Debug("installed skill", "name", sk.Name, "agent", agent, "root", root, "dest", dest)
 				m.writeSkillSnapshot(dest)
+				// Record ownership only after the install succeeded: prune
+				// removes only what gaal wrote.
+				written.Add(filepath.Base(sk.Dir))
 			}
+			m.saveWritten(written, skillsDir)
 		}
 	}
 
 	return errors.Join(errs...)
+}
+
+// saveWritten persists the ownership manifest for skillsDir after an install
+// pass. Names whose directory no longer exists are forgotten first, so a skill
+// the user deleted and later recreated themselves is not mistaken for gaal's.
+// A failure to save is logged, not returned: the worst outcome is that prune
+// leaves a skill alone.
+func (m *Manager) saveWritten(written *prune.Manifest, skillsDir string) {
+	slog.Debug("saving skill ownership manifest", "dir", skillsDir)
+	for _, name := range written.Names() {
+		if _, err := os.Lstat(filepath.Join(skillsDir, name)); os.IsNotExist(err) {
+			written.Remove(name)
+		}
+	}
+	if err := written.Save(); err != nil {
+		slog.Warn("could not record the skills gaal wrote; prune will leave them alone", "dir", skillsDir, "err", err)
+	}
 }
 
 // targetSkillsDir resolves the absolute skills directory for one agent, one
@@ -905,12 +927,16 @@ func (m *Manager) PrunePlan(ctx context.Context) prune.Plan {
 	// Real directories AND symlinks are candidates: agents like the user's
 	// shared `~/.agents/skills/` setup install via symlinks under each
 	// agent's skills dir, and a stale symlink is just as orphaned as a
-	// stale dir (#96). Hidden entries belong to the agent, not gaal.
+	// stale dir (#96). Hidden entries belong to the agent, not gaal. Only
+	// entries gaal itself wrote (the ownership manifest) are candidates: a
+	// skill another tool installed, or one a repository tracks, is never
+	// pruned however it is named.
 	for skillsDir, keep := range expected {
 		if reasons := unresolved[skillsDir]; len(reasons) > 0 {
 			plan.Skips = append(plan.Skips, prune.Skip{Kind: prune.KindSkill, Target: skillsDir, Reason: strings.Join(reasons, "; ")})
 			continue
 		}
+		written := prune.OpenManifest(m.stateDir, prune.KindSkill, skillsDir)
 		entries, err := os.ReadDir(skillsDir)
 		if err != nil {
 			continue // directory may not exist
@@ -920,6 +946,9 @@ func (m *Manager) PrunePlan(ctx context.Context) prune.Plan {
 				continue
 			}
 			if _, ok := keep[entry.Name()]; ok {
+				continue
+			}
+			if !written.Has(entry.Name()) {
 				continue
 			}
 			plan.Items = append(plan.Items, prune.Item{Kind: prune.KindSkill, Target: skillsDir, Name: entry.Name()})
@@ -937,8 +966,20 @@ func (m *Manager) ApplyPrune(ctx context.Context, items []prune.Item) ([]prune.I
 	slog.DebugContext(ctx, "applying skill prune", "items", len(items))
 	var deleted []prune.Item
 	var errs []error
+	manifests := map[string]*prune.Manifest{}
 	for _, it := range items {
 		if it.Kind != prune.KindSkill {
+			continue
+		}
+		written, ok := manifests[it.Target]
+		if !ok {
+			written = prune.OpenManifest(m.stateDir, prune.KindSkill, it.Target)
+			manifests[it.Target] = written
+		}
+		// The planner only lists what the manifest owns; check again so an
+		// item that did not come from it can never delete anything.
+		if !written.Has(it.Name) {
+			slog.Warn("refusing to prune a skill gaal did not write", "path", it.Path())
 			continue
 		}
 		target := it.Path()
@@ -949,7 +990,13 @@ func (m *Manager) ApplyPrune(ctx context.Context, items []prune.Item) ([]prune.I
 		}
 		slog.Info("pruned orphan skill", "path", target)
 		m.pruneSkillSnapshot(target)
+		written.Remove(it.Name)
 		deleted = append(deleted, it)
+	}
+	for dir, written := range manifests {
+		if err := written.Save(); err != nil {
+			slog.Warn("could not update the skills ownership manifest", "dir", dir, "err", err)
+		}
 	}
 	return deleted, errors.Join(errs...)
 }

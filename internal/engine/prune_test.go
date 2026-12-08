@@ -38,21 +38,41 @@ func newScratchUmbrella(t *testing.T) scratchUmbrella {
 	for _, name := range []string{"kept", "orphan"} {
 		write(t, filepath.Join(u.source, name, "SKILL.md"), "---\nname: "+name+"\n---\n")
 	}
+	// The first config declares kept and orphan; sync installs both, which is
+	// what makes gaal the owner of them. narrow() then drops orphan.
 	u.cfg = &config.Config{
-		Skills: []config.ConfigSkill{{Source: u.source, Select: []string{"kept"}, Agents: []string{"claude-code"}, Roots: []string{"repo-a", "repo-b"}}},
+		Skills: []config.ConfigSkill{{Source: u.source, Select: []string{"kept", "orphan"}, Agents: []string{"claude-code"}, Roots: []string{"repo-a", "repo-b"}}},
 	}
 	for _, repo := range []string{"repo-a", "repo-b"} {
 		if err := os.MkdirAll(filepath.Join(u.work, repo, ".git"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		target := filepath.Join(u.work, repo, ".mcp.json")
-		write(t, target, `{"mcpServers":{"kept":{"command":"node"},"orphan":{"command":"node"},"hand-added":{"command":"node"}}}`)
-		u.cfg.MCPs = append(u.cfg.MCPs, config.ConfigMcp{Name: "kept", Target: target, Inline: &config.ConfigMcpItem{Command: "node"}})
-		write(t, filepath.Join(u.work, repo, ".claude", "skills", "kept", "SKILL.md"), "---\nname: kept\n---\n")
-		write(t, filepath.Join(u.work, repo, ".claude", "skills", "orphan", "SKILL.md"), "---\nname: orphan\n---\n")
+		write(t, target, `{"mcpServers":{"hand-added":{"command":"node"}}}`)
+		for _, name := range []string{"kept", "orphan"} {
+			u.cfg.MCPs = append(u.cfg.MCPs, config.ConfigMcp{Name: name, Target: target, Inline: &config.ConfigMcpItem{Command: "node"}})
+		}
+		// Owned by the repository (tracked in git), never written by gaal.
 		write(t, filepath.Join(u.work, repo, ".claude", "skills", "tracked-by-the-repo", "SKILL.md"), "---\nname: tracked-by-the-repo\n---\n")
 	}
+	if err := u.engine().RunOnce(context.Background()); err != nil {
+		t.Fatalf("initial sync: %v", err)
+	}
+	u.narrow()
 	return u
+}
+
+// narrow drops orphan from the config: the skill and each MCP entry gaal
+// wrote are now undeclared.
+func (u scratchUmbrella) narrow() {
+	u.cfg.Skills[0].Select = []string{"kept"}
+	var mcps []config.ConfigMcp
+	for _, m := range u.cfg.MCPs {
+		if m.Name == "kept" {
+			mcps = append(mcps, m)
+		}
+	}
+	u.cfg.MCPs = mcps
 }
 
 func write(t *testing.T, path, content string) {
@@ -154,6 +174,19 @@ func TestDryRunPrune_ListsExactlyWhatPruneDeletes(t *testing.T) {
 	}
 	if got, want := itemKeys(deleted), planKeys(plan.Prune); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("real prune deleted\n%s\nbut the dry-run promised\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if len(deleted) != 4 {
+		t.Errorf("want the orphan skill and the orphan MCP entry in both repos (4 items), got %v", itemKeys(deleted))
+	}
+	for _, repo := range []string{"repo-a", "repo-b"} {
+		tracked := filepath.Join(u.work, repo, ".claude", "skills", "tracked-by-the-repo", "SKILL.md")
+		if _, statErr := os.Stat(tracked); statErr != nil {
+			t.Errorf("a skill the repository owns must survive prune: %v", statErr)
+		}
+		data, rerr := os.ReadFile(filepath.Join(u.work, repo, ".mcp.json"))
+		if rerr != nil || !strings.Contains(string(data), "hand-added") || strings.Contains(string(data), "orphan") {
+			t.Errorf("%s: want hand-added kept and orphan removed, got %s (%v)", repo, data, rerr)
+		}
 	}
 	promisedDirs := map[string]bool{}
 	for _, e := range plan.Prune {

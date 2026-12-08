@@ -224,8 +224,10 @@ func (e *Engine) serviceIteration(ctx context.Context) {
 	}
 }
 
-// Prune removes skills and MCP entries that are on disk but no longer declared
-// in the configuration. It is intended to be called after RunOnce (sources are
+// Prune removes the skills and MCP entries that gaal itself wrote (the
+// ownership manifest) and that are no longer declared in the configuration;
+// entries another tool or the user put in the same directories and files are
+// never touched. It is intended to be called after RunOnce (sources are
 // already cached so no network access occurs). Repositories are never pruned
 // automatically — deletion of source trees requires explicit user action.
 //

@@ -254,8 +254,19 @@ Exit codes: **0** = nothing to change, **1** = changes pending, **2** = error.
 gaal sync --prune
 ```
 
-After syncing, removes skills and MCP entries that are no longer declared in the
-configuration file. Incompatible with `--service`.
+After syncing, removes the skills and MCP entries that gaal itself wrote and
+that are no longer declared in the configuration file. Incompatible with
+`--service`.
+
+gaal records what it writes in an ownership manifest in its state directory
+(`~/.cache/gaal/state/written-*.json`, one per skills directory or MCP config
+file; nothing is written into your repositories). Prune deletes only entries
+that manifest lists, so a skill another tool installed, a skill a repository
+tracks, or a server an app added to the same MCP file is never removed, however
+it is named. A manifest that is missing, corrupt or for another target owns
+nothing and prune deletes nothing. That means entries gaal installed before
+the manifest existed, and entries recorded in a manifest that was lost with
+the cache, are not pruned: remove those by hand once.
 
 Preview the deletions first:
 

@@ -241,7 +241,31 @@ func (m *Manager) syncOne(ctx context.Context, mc config.ConfigMcp) error {
 		return err
 	}
 	m.writeMCPSnapshot(mc.Target)
+	// Record ownership only after the write succeeded: prune removes only
+	// what gaal wrote.
+	m.recordWritten(mc.Target, mc.Name)
 	return nil
+}
+
+// recordWritten notes in the target's ownership manifest that gaal wrote name,
+// and forgets recorded names the file no longer holds, so a server its owner
+// removed and someone else later re-adds under the same name is not mistaken
+// for gaal's. A failure to save is logged, not returned: the worst outcome is
+// that prune leaves a server alone.
+func (m *Manager) recordWritten(target, name string) {
+	slog.Debug("recording written mcp entry", "name", name, "target", target)
+	written := prune.OpenManifest(m.stateDir, prune.KindMCP, target)
+	written.Add(name)
+	if servers, err := codecFor(target).ReadServers(target); err == nil {
+		for _, recorded := range written.Names() {
+			if _, present := servers[recorded]; !present {
+				written.Remove(recorded)
+			}
+		}
+	}
+	if err := written.Save(); err != nil {
+		slog.Warn("could not record the mcp entries gaal wrote; prune will leave them alone", "target", target, "err", err)
+	}
 }
 
 // writeMCPSnapshot records the current state of the target config file so that
@@ -385,10 +409,15 @@ func (m *Manager) PrunePlan(ctx context.Context) prune.Plan {
 			plan.Skips = append(plan.Skips, prune.Skip{Kind: prune.KindMCP, Target: target, Reason: fmt.Sprintf("cannot read: %v", err)})
 			continue
 		}
+		// Only servers gaal itself wrote (the ownership manifest) are
+		// candidates: one an app or the user added to the same file is never
+		// pruned however it is named.
+		written := prune.OpenManifest(m.stateDir, prune.KindMCP, target)
 		for name := range servers {
-			if _, ok := keep[name]; !ok {
-				plan.Items = append(plan.Items, prune.Item{Kind: prune.KindMCP, Target: target, Name: name})
+			if _, ok := keep[name]; ok || !written.Has(name) {
+				continue
 			}
+			plan.Items = append(plan.Items, prune.Item{Kind: prune.KindMCP, Target: target, Name: name})
 		}
 	}
 	plan.Sort()
@@ -425,9 +454,16 @@ func (m *Manager) ApplyPrune(ctx context.Context, items []prune.Item) ([]prune.I
 			errs = append(errs, fmt.Errorf("pruning mcp entries in %s: %w", target, err))
 			continue
 		}
+		written := prune.OpenManifest(m.stateDir, prune.KindMCP, target)
 		var removed []prune.Item
 		for _, it := range byTarget[target] {
 			if _, ok := servers[it.Name]; !ok {
+				continue
+			}
+			// The planner only lists what the manifest owns; check again so
+			// an item that did not come from it can never delete anything.
+			if !written.Has(it.Name) {
+				slog.Warn("refusing to prune an mcp entry gaal did not write", "name", it.Name, "target", target)
 				continue
 			}
 			slog.Info("pruning orphan mcp entry", "name", it.Name, "target", target)
@@ -444,6 +480,12 @@ func (m *Manager) ApplyPrune(ctx context.Context, items []prune.Item) ([]prune.I
 		}
 		// Refresh snapshot so next status check reflects the pruned state.
 		m.writeMCPSnapshot(target)
+		for _, it := range removed {
+			written.Remove(it.Name)
+		}
+		if err := written.Save(); err != nil {
+			slog.Warn("could not update the mcp ownership manifest", "target", target, "err", err)
+		}
 		deleted = append(deleted, removed...)
 	}
 	return deleted, errors.Join(errs...)

@@ -975,14 +975,24 @@ func TestPrune_RemovesOrphansAndPreservesHiddenEntries(t *testing.T) {
 		os.MkdirAll(path, 0o755)
 	}
 
+	// gaal wrote kept-skill and orphan-skill; foreign-skill came from elsewhere.
+	if err := os.MkdirAll(filepath.Join(skillsDir, "foreign-skill"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	recordWritten(t, state, skillsDir, "kept-skill", "orphan-skill")
+
 	cfg := []config.ConfigSkill{
 		{Source: sourceDir, Select: []string{"kept-skill"}, Agents: []string{"codex"}, Global: true},
 	}
-	m := NewManager(cfg, t.TempDir(), home, t.TempDir(), "", false)
+	m := NewManager(cfg, t.TempDir(), home, t.TempDir(), state, false)
 	if err := m.Prune(context.Background()); err != nil {
 		t.Fatalf("Prune returned error: %v", err)
 	}
 
+	if _, err := os.Stat(filepath.Join(skillsDir, "foreign-skill")); err != nil {
+		t.Errorf("expected foreign-skill (not written by gaal) to remain: %v", err)
+	}
 	if _, err := os.Stat(filepath.Join(skillsDir, "kept-skill")); err != nil {
 		t.Errorf("expected kept-skill to remain: %v", err)
 	}
@@ -1022,10 +1032,13 @@ func TestPrune_RemovesOrphanSymlink(t *testing.T) {
 		t.Fatalf("os.Symlink: %v", err)
 	}
 
+	state := t.TempDir()
+	recordWritten(t, state, claudeSkillsDir, "kept-skill", "stale-symlinked")
+
 	cfg := []config.ConfigSkill{
 		{Source: sourceDir, Select: []string{"kept-skill"}, Agents: []string{"claude-code"}, Global: true},
 	}
-	m := NewManager(cfg, t.TempDir(), home, t.TempDir(), "", false)
+	m := NewManager(cfg, t.TempDir(), home, t.TempDir(), state, false)
 	if err := m.Prune(context.Background()); err != nil {
 		t.Fatalf("Prune returned error: %v", err)
 	}

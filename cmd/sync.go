@@ -43,7 +43,7 @@ func init() {
 	syncCmd.Flags().BoolVarP(&service, "service", "s", false, "run as a continuous service (daemon mode)")
 	syncCmd.Flags().DurationVarP(&interval, "interval", "i", 5*time.Minute, "polling interval in service mode")
 	syncCmd.Flags().BoolVar(&dryRun, "dry-run", false, "preview what sync would do without writing anything (with --prune, also list what prune would delete)")
-	syncCmd.Flags().BoolVar(&prune, "prune", false, "remove skills and MCP entries no longer declared in config")
+	syncCmd.Flags().BoolVar(&prune, "prune", false, "remove the skills and MCP entries gaal wrote that are no longer declared in config (never ones it did not write)")
 	syncCmd.Flags().BoolVar(&forceSyncAll, "force", false, "install skills into all registered agents even when agent dirs don't exist yet (applies to agents: [\"*\"] wildcard)")
 	rootCmd.AddCommand(syncCmd)
 }
